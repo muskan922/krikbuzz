@@ -1,0 +1,18 @@
+{
+  "name": "Krikbuzz Live",
+  "short_name": "Krikbuzz",
+  "description": "Live cricket scoreboard, over predictions, fan chat, and grounded match Q&A.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#080e1a",
+  "theme_color": "#10b981",
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

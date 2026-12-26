@@ -174,9 +174,16 @@ export function buildCommentary(input: {
   dismissalKind?: string;
 }): string {
   const ballLabel = `${input.over}.${input.ballInOver}`;
+  const variant = (input.over * 7 + input.ballInOver * 3 + input.runs + input.extraRuns) % 4;
 
   if (input.extraType === 'wide') {
-    return `${ballLabel} ${input.bowler} to ${input.batter}, wide ball, ${input.extraRuns} extra run${input.extraRuns === 1 ? '' : 's'}.`;
+    const templates = [
+      `${ballLabel} ${input.bowler} to ${input.batter}, wide ball, ${input.extraRuns} extra run.`,
+      `${ballLabel} ${input.bowler} to ${input.batter}, drifts wide, ${input.extraRuns} extra added.`,
+      `${ballLabel} ${input.bowler} to ${input.batter}, called wide, ${input.extraRuns} extra to be re-bowled.`,
+      `${ballLabel} ${input.bowler} to ${input.batter}, down the side for a wide (+${input.extraRuns}).`,
+    ];
+    return templates[variant];
   }
 
   if (input.extraType === 'no_ball') {
@@ -184,23 +191,61 @@ export function buildCommentary(input: {
       input.runs === 0
         ? 'no run off the bat'
         : `${input.runs} run${input.runs === 1 ? '' : 's'} off the bat`;
-    return `${ballLabel} ${input.bowler} to ${input.batter}, NO BALL! ${offBat} (+${input.extraRuns} extra).`;
+    const templates = [
+      `${ballLabel} ${input.bowler} to ${input.batter}, NO BALL! ${offBat} (+${input.extraRuns} extra).`,
+      `${ballLabel} ${input.bowler} oversteps! NO BALL, ${offBat} and ${input.extraRuns} extra.`,
+      `${ballLabel} ${input.bowler} to ${input.batter}, illegal delivery, NO BALL with ${offBat} (+${input.extraRuns}).`,
+      `${ballLabel} ${input.bowler} to ${input.batter}, NO BALL called! ${offBat}, ${input.extraRuns} extra run.`,
+    ];
+    return templates[variant];
   }
 
   if (input.wicket) {
     const dismissal = input.dismissalKind || 'out';
-    return `${ballLabel} ${input.bowler} to ${input.batter}, WICKET! ${input.batter} is ${dismissal}.`;
+    const templates = [
+      `${ballLabel} ${input.bowler} to ${input.batter}, WICKET! ${input.batter} is ${dismissal}.`,
+      `${ballLabel} OUT! ${input.bowler} removes ${input.batter}, ${dismissal}.`,
+      `${ballLabel} Breakthrough for ${input.bowler}! ${input.batter} goes, ${dismissal}.`,
+      `${ballLabel} ${input.bowler} strikes! WICKET — ${input.batter} is ${dismissal}.`,
+    ];
+    return templates[variant];
   }
 
   if (input.runs === 0) {
-    return `${ballLabel} ${input.bowler} to ${input.batter}, dot ball, no run.`;
-  }
-  if (input.runs === 4) {
-    return `${ballLabel} ${input.bowler} to ${input.batter}, FOUR! Cracked cleanly to the boundary.`;
-  }
-  if (input.runs === 6) {
-    return `${ballLabel} ${input.bowler} to ${input.batter}, SIX! Launched high over the ropes.`;
+    const templates = [
+      `${ballLabel} ${input.bowler} to ${input.batter}, dot ball, no run.`,
+      `${ballLabel} ${input.bowler} to ${input.batter}, defended back, no run.`,
+      `${ballLabel} ${input.bowler} to ${input.batter}, tidy delivery, 0 runs.`,
+      `${ballLabel} ${input.bowler} keeps it tight to ${input.batter}, dot ball.`,
+    ];
+    return templates[variant];
   }
 
-  return `${ballLabel} ${input.bowler} to ${input.batter}, ${input.runs} run${input.runs === 1 ? '' : 's'}.`;
+  if (input.runs === 4) {
+    const templates = [
+      `${ballLabel} ${input.bowler} to ${input.batter}, FOUR! Driven cleanly to the rope.`,
+      `${ballLabel} ${input.bowler} to ${input.batter}, FOUR runs! Pierces the gap.`,
+      `${ballLabel} ${input.bowler} to ${input.batter}, timed away for FOUR.`,
+      `${ballLabel} ${input.bowler} to ${input.batter}, boundary! That races away for 4.`,
+    ];
+    return templates[variant];
+  }
+
+  if (input.runs === 6) {
+    const templates = [
+      `${ballLabel} ${input.bowler} to ${input.batter}, SIX! Cleared the boundary cleanly.`,
+      `${ballLabel} ${input.bowler} to ${input.batter}, huge strike for SIX runs.`,
+      `${ballLabel} ${input.bowler} to ${input.batter}, launched all the way for 6.`,
+      `${ballLabel} ${input.bowler} to ${input.batter}, maximum! SIX off the bat.`,
+    ];
+    return templates[variant];
+  }
+
+  const templates = [
+    `${ballLabel} ${input.bowler} to ${input.batter}, ${input.runs} run${input.runs === 1 ? '' : 's'}.`,
+    `${ballLabel} ${input.bowler} to ${input.batter}, worked away for ${input.runs}.`,
+    `${ballLabel} ${input.bowler} to ${input.batter}, quick running for ${input.runs} run${input.runs === 1 ? '' : 's'}.`,
+    `${ballLabel} ${input.bowler} to ${input.batter}, rotates the strike with ${input.runs}.`,
+  ];
+  return templates[variant];
 }

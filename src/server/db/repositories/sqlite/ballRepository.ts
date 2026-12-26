@@ -88,6 +88,13 @@ export class SqliteBallRepository implements BallRepository {
     return { ...input };
   }
 
+  updateCommentary(matchId: string, seq: number, commentary: string): boolean {
+    const info = this.db
+      .prepare('UPDATE balls SET commentary = ? WHERE match_id = ? AND seq = ?')
+      .run(commentary, matchId, seq);
+    return info.changes === 1;
+  }
+
   findSince(matchId: string, sinceSeq: number): BallRecord[] {
     const rows = this.db
       .prepare(

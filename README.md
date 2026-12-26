@@ -226,3 +226,46 @@ Scoring uses `WHERE id = ? AND status = 'pending'` inside a SQLite transaction, 
   - **Rate limit**: max **5 messages per user per 10 seconds** (sliding window). 6th message returns HTTP **`429`** with `Retry-After`. Per-user, never global.
   - **Moderation**: deterministic `LocalModerationService` behind a pluggable `ModerationService` interface (ready for an LLM provider in Part 4). Blocks violent threats, harassment, severe profanity, and slurs with HTTP **`422`**, never storing or broadcasting blocked messages. Allows normal cricket talk, criticism, and mild slang.
   - Accepted messages are stored in SQLite, broadcast over `/ws` as `{ "type": "chat", "id", "matchId", "user": { "id", "name" }, "text", "createdAt" }`, and returned with HTTP `201`.
+
+## Part 4: Grounded AI Commentary, Ask the Match, Innings Summary & PWA
+
+### AI Provider Configuration (Optional)
+Krikbuzz Live works completely without an AI key using grounded deterministic logic. When configured, an optional LLM enhances commentary, rephrases grounded answers/summaries, and supplements chat moderation. Any error, timeout, missing key, or unsupported number falls back safely to deterministic output.
+
+| Variable | Default | Description |
+| --- | --- | --- |
+| `AI_PROVIDER` | `gemini` | Provider slot (`gemini`, `none`; extensible for `groq` / `openrouter`) |
+| `GEMINI_API_KEY` | unset | Google Gemini API key (optional; never hardcoded) |
+| `GEMINI_MODEL` | `gemini-2.0-flash` | Gemini model name |
+| `AI_TIMEOUT_MS` | `4000` | Timeout per AI call in ms (clamped `500–15000ms`) |
+
+### AI Commentary
+- Every ball immediately gets a varied, single-line deterministic commentary built strictly from that ball's data, score, batter, bowler, and over/innings context.
+- If an LLM key is configured, `CommentaryService.enhanceAsync` runs **asynchronously** after ball persistence and initial `ball` fan-out. It rejects any output containing numbers not present in the ball/score facts, updates `balls.commentary` in SQLite (so reconnect replay gets it), and broadcasts:
+  ```json
+  { "type": "commentary", "matchId": "demo", "seq": 123, "commentary": "..." }
+  ```
+
+### Ask the Match API
+- `POST /api/matches/:id/ask`
+  - Body: `{ "question": "Who is the top scorer?" }`
+  - Response: `{ "answer": "..." }`
+- Facts (current score, wickets, overs, run rate, top scorer, most boundaries, top bowler, last ball, last over, highest-scoring over, leaderboard leader, and target/RRR when in a chase) are computed in code from SQLite first.
+- If an LLM is configured, it receives **only** the question and computed facts JSON, and its output is checked by `hasOnlyAllowedNumbers()` — falling back automatically on any unsupported number, error, or timeout.
+- Unsupported/out-of-scope questions return: `"I can't answer that from the stored match data."`
+
+### Hybrid AI Moderation
+- `HybridModerationService` runs fast deterministic `LocalModerationService` first, then optionally consults the AI provider for nuanced abuse/harassment/threats.
+- Blocked messages still return HTTP `422` and are never stored or broadcast.
+- Normal cricket talk, team criticism, and mild slang remain allowed. Any AI timeout/error falls back safely to the local moderator.
+
+### Innings Summary
+- When an innings ends, `InningsSummaryService` computes **exactly 3** grounded highlights (top scorer, best bowler, biggest over/turning point), persists them in `innings_summaries` (migration v3), and broadcasts:
+  ```json
+  { "type": "innings_summary", "matchId": "demo", "innings": 1, "highlights": ["...", "...", "..."] }
+  ```
+- Saved summaries are available at `GET /api/matches/:id/summaries`.
+
+### Bonus Features: PWA / Offline Scorecard & Wicket Notifications
+- **PWA**: `manifest.webmanifest`, `icon.svg`, and `sw.js` cache the app shell and last known scorecard/deliveries for offline viewing. `/ws` is never intercepted and `/api/*` uses network-first so live data always stays fresh. An offline banner appears automatically when disconnected.
+- **Wicket Notifications**: Toggle button (`Wicket alerts: ON/OFF`) requests `Notification.requestPermission()` **only** after a user click and notifies only on live wickets (never on replayed history).

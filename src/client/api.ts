@@ -134,3 +134,23 @@ export function sendChatMessage(matchId: string, token: string, text: string): P
     body: JSON.stringify({ text }),
   });
 }
+
+export function askMatch(matchId: string, question: string): Promise<import('../shared/types.js').AskResponse> {
+  return fetchJson<import('../shared/types.js').AskResponse>(
+    `/api/matches/${encodeURIComponent(matchId)}/ask`,
+    {
+      method: 'POST',
+      body: JSON.stringify({ question }),
+    }
+  );
+}
+
+export function getInningsSummaries(
+  matchId: string,
+  signal?: AbortSignal
+): Promise<import('../shared/types.js').InningsSummariesResponse> {
+  return fetchJson<import('../shared/types.js').InningsSummariesResponse>(
+    `/api/matches/${encodeURIComponent(matchId)}/summaries`,
+    { signal }
+  );
+}

@@ -1,8 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type {
   AuthResponse,
+  BallEvent,
   ChatEvent,
   ChatMessageDto,
+  InningsSummaryDto,
+  InningsSummaryEvent,
   LeaderboardEntry,
   LeaderboardEvent,
   MatchSummary,
@@ -11,28 +14,69 @@ import type {
 } from '../shared/types.js';
 import {
   getChatHistory,
+  getInningsSummaries,
   getLeaderboard,
   getMatches,
   getMyPredictions,
   simulateNextBall,
 } from './api.js';
+import { AskMatchPanel } from './components/AskMatchPanel.js';
 import { AuthPanel } from './components/AuthPanel.js';
 import { BallFeed } from './components/BallFeed.js';
 import { ChatPanel } from './components/ChatPanel.js';
 import { ConnectionBadge } from './components/ConnectionBadge.js';
+import { EventBanner, type ActiveEventBanner } from './components/EventBanner.js';
+import {
+  ActivityIcon,
+  BellIcon,
+  BellOffIcon,
+  MessageIcon,
+  RefreshIcon,
+  SparklesIcon,
+  TrophyIcon,
+  WifiOffIcon,
+} from './components/Icons.js';
+import { InningsSummaryCard } from './components/InningsSummaryCard.js';
 import { LeaderboardPanel } from './components/LeaderboardPanel.js';
 import { PredictionPanel } from './components/PredictionPanel.js';
 import { ScoreCard } from './components/ScoreCard.js';
+import { EmptyState, ScoreboardSkeleton } from './components/SkeletonCard.js';
 import { useLiveMatchSocket } from './hooks/useLiveMatchSocket.js';
-import { clearStoredAuth, loadStoredAuth, saveStoredAuth } from './storage.js';
+import {
+  clearStoredAuth,
+  loadCachedMatchSummary,
+  loadStoredAuth,
+  loadWicketNotifyPref,
+  saveCachedMatchSummary,
+  saveStoredAuth,
+  saveWicketNotifyPref,
+} from './storage.js';
 
 const DEMO_MATCH_ID = 'demo';
 const MAX_CHAT_MESSAGES = 100;
 
+type MobileTab = 'balls' | 'chat' | 'board' | 'ask';
+
+const MOBILE_TABS: Array<{ id: MobileTab; label: string }> = [
+  { id: 'balls', label: 'Balls' },
+  { id: 'chat', label: 'Chat' },
+  { id: 'board', label: 'Board' },
+  { id: 'ask', label: 'Ask AI' },
+];
+
+function supportsNotifications(): boolean {
+  return typeof window !== 'undefined' && 'Notification' in window;
+}
+
 export function App() {
-  const [match, setMatch] = useState<MatchSummary | null>(null);
-  const [loadingMatch, setLoadingMatch] = useState(true);
+  const [match, setMatch] = useState<MatchSummary | null>(() =>
+    loadCachedMatchSummary<MatchSummary>(DEMO_MATCH_ID)
+  );
+  const [loadingMatch, setLoadingMatch] = useState(!match);
   const [loadError, setLoadError] = useState<string | null>(null);
+  const [isOffline, setIsOffline] = useState(() =>
+    typeof navigator !== 'undefined' ? !navigator.onLine : false
+  );
 
   const [auth, setAuth] = useState<AuthResponse | null>(() => loadStoredAuth());
   const [simulating, setSimulating] = useState(false);
@@ -42,16 +86,58 @@ export function App() {
   const [myPredictions, setMyPredictions] = useState<PredictionDto[]>([]);
   const [leaderboard, setLeaderboard] = useState<LeaderboardEntry[]>([]);
   const [chatMessages, setChatMessages] = useState<ChatMessageDto[]>([]);
+  const [summaries, setSummaries] = useState<InningsSummaryDto[]>([]);
+
+  const [activeTab, setActiveTab] = useState<MobileTab>('balls');
+  const [eventBanner, setEventBanner] = useState<ActiveEventBanner | null>(null);
+  const bannerTimerRef = useRef<number | null>(null);
+
+  const [wicketNotifyEnabled, setWicketNotifyEnabled] = useState<boolean>(() =>
+    loadWicketNotifyPref()
+  );
+  const [notifyStatus, setNotifyStatus] = useState<string | null>(null);
 
   const refreshTimerRef = useRef<number | null>(null);
   const authRef = useRef(auth);
   authRef.current = auth;
+  const wicketNotifyRef = useRef(wicketNotifyEnabled);
+  wicketNotifyRef.current = wicketNotifyEnabled;
+  const initialMountTimeRef = useRef(Date.now());
+
+  const showBanner = useCallback((banner: Omit<ActiveEventBanner, 'id'>, durationMs = 2400) => {
+    setEventBanner({ ...banner, id: Date.now() + Math.floor(Math.random() * 1000) });
+    if (bannerTimerRef.current !== null) {
+      window.clearTimeout(bannerTimerRef.current);
+    }
+    bannerTimerRef.current = window.setTimeout(() => {
+      setEventBanner(null);
+      bannerTimerRef.current = null;
+    }, durationMs);
+  }, []);
+
+  useEffect(() => {
+    const onOnline = () => setIsOffline(false);
+    const onOffline = () => setIsOffline(true);
+    window.addEventListener('online', onOnline);
+    window.addEventListener('offline', onOffline);
+    return () => {
+      window.removeEventListener('online', onOnline);
+      window.removeEventListener('offline', onOffline);
+      if (bannerTimerRef.current !== null) {
+        window.clearTimeout(bannerTimerRef.current);
+      }
+    };
+  }, []);
 
   const loadMatch = useCallback(async (signal?: AbortSignal) => {
     try {
       const response = await getMatches(signal);
-      const found = response.matches.find((item) => item.id === DEMO_MATCH_ID) ?? response.matches[0] ?? null;
-      setMatch(found);
+      const found =
+        response.matches.find((item) => item.id === DEMO_MATCH_ID) ?? response.matches[0] ?? null;
+      if (found) {
+        setMatch(found);
+        saveCachedMatchSummary(found.id, found);
+      }
       setLoadError(null);
     } catch (err) {
       if (signal?.aborted) return;
@@ -75,14 +161,16 @@ export function App() {
 
   const loadPublicSidePanels = useCallback(async (matchId: string, signal?: AbortSignal) => {
     try {
-      const [lb, chat] = await Promise.all([
+      const [lb, chat, sums] = await Promise.all([
         getLeaderboard(matchId, signal),
         getChatHistory(matchId, 50, signal),
+        getInningsSummaries(matchId, signal),
       ]);
       setLeaderboard(lb.leaderboard);
       setChatMessages(chat.messages);
+      setSummaries(sums.summaries);
     } catch {
-      // Non-fatal on initial load.
+      // Non-fatal on initial load or offline viewing.
     }
   }, []);
 
@@ -107,7 +195,6 @@ export function App() {
   useEffect(() => {
     if (!match || !auth) {
       setMyPredictions([]);
-      // Keep a sensible default target estimate for guests based on match state.
       if (match) {
         const currentOver = Math.floor(match.score.legalBalls / 6);
         const started = match.score.legalBalls % 6 > 0;
@@ -132,29 +219,73 @@ export function App() {
     });
   }, []);
 
-  const handleBallReceived = useCallback(() => {
-    if (refreshTimerRef.current !== null) return;
-    refreshTimerRef.current = window.setTimeout(() => {
-      refreshTimerRef.current = null;
-      void loadMatch();
-      const currentAuth = authRef.current;
-      if (currentAuth && match) {
-        void loadUserPredictions(match.id, currentAuth.token);
-      } else if (match) {
-        setMatch((currentMatch) => {
-          if (!currentMatch) return currentMatch;
-          const over = Math.floor(currentMatch.score.legalBalls / 6);
-          const started = currentMatch.score.legalBalls % 6 > 0;
-          setNextTarget({
-            innings: currentMatch.currentInnings,
-            over: started ? over + 1 : over,
-            locked: false,
-          });
-          return currentMatch;
-        });
+  const handleBallReceived = useCallback(
+    (ball: BallEvent) => {
+      const ballTime = Date.parse(ball.createdAt);
+      const isFreshLiveBall =
+        Number.isFinite(ballTime) && ballTime >= initialMountTimeRef.current - 5000;
+
+      if (isFreshLiveBall) {
+        if (ball.wicket) {
+          showBanner(
+            {
+              kind: 'wicket',
+              title: 'WICKET!',
+              subtitle: `${ball.batter} dismissed by ${ball.bowler} (${ball.score.runs}/${ball.score.wickets})`,
+            },
+            3000
+          );
+        } else if (ball.runs === 6) {
+          showBanner(
+            {
+              kind: 'six',
+              title: 'MAXIMUM · SIX!',
+              subtitle: `${ball.batter} sends ${ball.bowler} over the rope`,
+            },
+            2200
+          );
+        } else if (ball.runs === 4) {
+          showBanner(
+            {
+              kind: 'four',
+              title: 'FOUR!',
+              subtitle: `${ball.batter} finds the boundary off ${ball.bowler}`,
+            },
+            1800
+          );
+        }
       }
-    }, 150);
-  }, [loadMatch, loadUserPredictions, match]);
+
+      if (
+        ball.wicket &&
+        isFreshLiveBall &&
+        wicketNotifyRef.current &&
+        supportsNotifications() &&
+        Notification.permission === 'granted'
+      ) {
+        try {
+          new Notification('WICKET! — Krikbuzz Live', {
+            body: `${ball.commentary} (${ball.score.runs}/${ball.score.wickets} in ${ball.score.overs} ov)`,
+            tag: `wicket-${ball.matchId}-${ball.seq}`,
+            icon: '/icon.svg',
+          });
+        } catch {
+          // Browser may restrict Notification constructor in some contexts.
+        }
+      }
+
+      if (refreshTimerRef.current !== null) return;
+      refreshTimerRef.current = window.setTimeout(() => {
+        refreshTimerRef.current = null;
+        void loadMatch();
+        const currentAuth = authRef.current;
+        if (currentAuth && match) {
+          void loadUserPredictions(match.id, currentAuth.token);
+        }
+      }, 150);
+    },
+    [loadMatch, loadUserPredictions, match, showBanner]
+  );
 
   const handleChatReceived = useCallback(
     (event: ChatEvent) => {
@@ -180,14 +311,39 @@ export function App() {
     [loadUserPredictions, match]
   );
 
+  const handleInningsSummaryReceived = useCallback(
+    (event: InningsSummaryEvent) => {
+      setSummaries((prev) => {
+        const next: InningsSummaryDto = {
+          matchId: event.matchId,
+          innings: event.innings,
+          highlights: event.highlights,
+          createdAt: new Date().toISOString(),
+        };
+        return [next, ...prev.filter((item) => item.innings !== event.innings)].sort(
+          (a, b) => b.innings - a.innings
+        );
+      });
+      showBanner(
+        {
+          kind: 'innings',
+          title: `INNINGS ${event.innings} COMPLETE`,
+          subtitle: '3 grounded highlights are now ready below',
+        },
+        3600
+      );
+    },
+    [showBanner]
+  );
+
   const { balls, lastSeq, latestBallSeq, connectionState, socketError, reconnectAttempt, reconnectNow } =
     useLiveMatchSocket(match?.id ?? null, match?.lastSeq ?? null, {
       onBallReceived: handleBallReceived,
       onChatReceived: handleChatReceived,
       onLeaderboardReceived: handleLeaderboardReceived,
+      onInningsSummaryReceived: handleInningsSummaryReceived,
     });
 
-  // Update guest target prediction label immediately from incoming balls too.
   useEffect(() => {
     if (auth || balls.length === 0) return;
     const newest = balls[balls.length - 1];
@@ -198,6 +354,34 @@ export function App() {
       locked: false,
     });
   }, [auth, balls]);
+
+  const handleToggleWicketNotifications = async () => {
+    setNotifyStatus(null);
+    if (!supportsNotifications()) {
+      setNotifyStatus('Notifications are not supported in this browser.');
+      return;
+    }
+
+    if (wicketNotifyEnabled) {
+      setWicketNotifyEnabled(false);
+      saveWicketNotifyPref(false);
+      return;
+    }
+
+    let permission = Notification.permission;
+    if (permission === 'default') {
+      permission = await Notification.requestPermission();
+    }
+
+    if (permission === 'granted') {
+      setWicketNotifyEnabled(true);
+      saveWicketNotifyPref(true);
+    } else {
+      setWicketNotifyEnabled(false);
+      saveWicketNotifyPref(false);
+      setNotifyStatus('Notification permission denied by browser.');
+    }
+  };
 
   const handleAuthenticated = useCallback((nextAuth: AuthResponse) => {
     saveStoredAuth(nextAuth);
@@ -231,27 +415,68 @@ export function App() {
 
   const latestBall = balls.length > 0 ? balls[balls.length - 1] : null;
   const isAdmin = auth?.user.role === 'admin';
+  const effectiveConnection = isOffline ? 'offline' : connectionState;
+  const activeTabIndex = MOBILE_TABS.findIndex((t) => t.id === activeTab);
+
+  const liveScore = latestBall ? latestBall.score : match?.score;
+  const liveInnings = latestBall ? latestBall.innings : match?.currentInnings ?? 1;
+  const battingTeam = match ? (liveInnings % 2 === 1 ? match.teamA : match.teamB) : '';
 
   return (
     <div className="app-shell">
-      <header className="top-bar">
+      <header className="top-bar sticky-header">
         <div className="brand">
           <span className="brand-mark" aria-hidden="true">
             KL
           </span>
-          <div>
+          <div className="brand-text">
             <h1>Krikbuzz Live</h1>
-            <p className="brand-sub">Live Match Centre</p>
+            {match && liveScore ? (
+              <p className="sticky-mini-score" aria-hidden="true">
+                {battingTeam} <strong>{liveScore.runs}/{liveScore.wickets}</strong> ({liveScore.overs})
+              </p>
+            ) : (
+              <p className="brand-sub">Stadium Match Centre</p>
+            )}
           </div>
         </div>
 
         <div className="top-status">
-          <ConnectionBadge state={connectionState} reconnectAttempt={reconnectAttempt} />
-          {lastSeq > 0 && <span className="seq-chip">Seq #{lastSeq}</span>}
+          <ConnectionBadge state={effectiveConnection} reconnectAttempt={reconnectAttempt} />
+          {lastSeq > 0 && <span className="seq-chip">#{lastSeq}</span>}
+          {supportsNotifications() && (
+            <button
+              type="button"
+              className={`btn btn-sm notify-btn ${wicketNotifyEnabled ? 'notify-on' : 'btn-secondary'}`}
+              aria-pressed={wicketNotifyEnabled}
+              aria-label={wicketNotifyEnabled ? 'Disable wicket alerts' : 'Enable wicket alerts'}
+              onClick={() => void handleToggleWicketNotifications()}
+            >
+              {wicketNotifyEnabled ? <BellIcon width={14} height={14} /> : <BellOffIcon width={14} height={14} />}
+              <span className="notify-label">{wicketNotifyEnabled ? 'Alerts ON' : 'Alerts'}</span>
+            </button>
+          )}
         </div>
       </header>
 
-      {(loadError || socketError) && (
+      <EventBanner event={eventBanner} />
+
+      {notifyStatus && (
+        <div className="info-banner" role="status">
+          <span>{notifyStatus}</span>
+        </div>
+      )}
+
+      {isOffline && (
+        <div className="alert-banner" role="status">
+          <span className="banner-with-icon">
+            <WifiOffIcon width={16} height={16} />
+            Offline — viewing cached scorecard and recent deliveries.
+          </span>
+        </div>
+      )}
+
+      {!isOffline && (loadError || socketError) && (
         <div className="alert-banner" role="alert">
           <span>{loadError ?? socketError}</span>
           <button
@@ -262,38 +487,51 @@ export function App() {
               reconnectNow();
             }}
           >
-            Reconnect
+            <RefreshIcon width={14} height={14} />
+            Retry
           </button>
         </div>
       )}
 
-      {connectionState === 'reconnecting' && !socketError && (
+      {!isOffline && connectionState === 'reconnecting' && !socketError && (
         <div className="info-banner" role="status">
-          Reconnecting to live stream… missed balls will replay automatically from seq #{lastSeq}.
+          Reconnecting… missed balls will replay automatically from seq #{lastSeq}.
         </div>
       )}
 
-      <main className="layout-grid">
-        <div className="main-col">
-          {loadingMatch && !match ? (
-            <div className="state-box" role="status">
-              Loading live match centre...
+      {loadingMatch && !match ? (
+        <main className="layout-grid">
+          <div className="main-col">
+            <ScoreboardSkeleton />
+            <div className="panel">
+              <BallFeed balls={[]} loading latestBallSeq={null} />
             </div>
-          ) : !match ? (
-            <div className="state-box" role="status">
-              No live match available.
-            </div>
-          ) : (
-            <>
-              <ScoreCard
-                match={match}
-                latestBall={latestBall}
-                isAdmin={isAdmin}
-                simulating={simulating}
-                simError={simError}
-                onSimulateBall={() => void handleSimulateBall()}
-              />
+          </div>
+        </main>
+      ) : !match ? (
+        <main className="layout-grid">
+          <div className="main-col">
+            <EmptyState title="No live match found" description="Check back once a match goes live." />
+          </div>
+        </main>
+      ) : (
+        <main className="layout-grid">
+          <div className="main-col">
+            <ScoreCard
+              match={match}
+              balls={balls}
+              latestBall={latestBall}
+              latestBallSeq={latestBallSeq}
+              isAdmin={isAdmin}
+              simulating={simulating}
+              simError={simError}
+              onSimulateBall={() => void handleSimulateBall()}
+            />
 
+            <InningsSummaryCard summaries={summaries} />
+
+            {/* Mobile-only quick prediction card right beneath scoreboard */}
+            <div className="mobile-only-block">
               <PredictionPanel
                 matchId={match.id}
                 auth={auth}
@@ -302,39 +540,125 @@ export function App() {
                 predictions={myPredictions}
                 onPredictionSubmitted={handlePredictionSubmitted}
               />
+            </div>
 
-              <section className="panel" aria-label="Ball-by-ball updates">
-                <div className="panel-header">
-                  <h2>Ball-by-Ball</h2>
-                  <span className="panel-meta">
-                    {balls.length > 0 ? `${balls.length} deliveries loaded` : 'Awaiting feed'}
-                  </span>
+            {/* Mobile segmented tabs with animated active pill */}
+            <nav className="mobile-tabs" aria-label="Match centre sections">
+              <div
+                className="mobile-tab-indicator"
+                style={{ transform: `translateX(${activeTabIndex * 100}%)` }}
+                aria-hidden="true"
+              />
+              {MOBILE_TABS.map((tab) => (
+                <button
+                  key={tab.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={activeTab === tab.id}
+                  className={`mobile-tab-btn ${activeTab === tab.id ? 'active' : ''}`}
+                  onClick={() => setActiveTab(tab.id)}
+                >
+                  {tab.id === 'balls' && <ActivityIcon width={14} height={14} />}
+                  {tab.id === 'chat' && <MessageIcon width={14} height={14} />}
+                  {tab.id === 'board' && <TrophyIcon width={14} height={14} />}
+                  {tab.id === 'ask' && <SparklesIcon width={14} height={14} />}
+                  <span>{tab.label}</span>
+                </button>
+              ))}
+            </nav>
+
+            {/* Mobile tab panels (crossfade/slide) */}
+            <div className="mobile-tab-stage">
+              {activeTab === 'balls' && (
+                <section className="panel panel-fade-in" aria-label="Ball-by-ball updates">
+                  <div className="panel-header">
+                    <h2 className="panel-title-icon">
+                      <ActivityIcon width={16} height={16} className="icon-green" />
+                      Ball-by-Ball
+                    </h2>
+                    <span className="panel-meta">
+                      {balls.length > 0 ? `${balls.length} balls` : 'Awaiting feed'}
+                    </span>
+                  </div>
+                  <BallFeed
+                    balls={balls}
+                    loading={loadingMatch || connectionState === 'connecting'}
+                    latestBallSeq={latestBallSeq}
+                  />
+                </section>
+              )}
+
+              {activeTab === 'chat' && (
+                <div className="panel-fade-in stack-gap">
+                  <AuthPanel auth={auth} onAuthenticated={handleAuthenticated} onLogout={handleLogout} />
+                  <ChatPanel
+                    matchId={match.id}
+                    auth={auth}
+                    messages={chatMessages}
+                    onMessageSent={appendChatMessage}
+                  />
                 </div>
-                <BallFeed
-                  balls={balls}
-                  loading={loadingMatch || connectionState === 'connecting'}
-                  latestBallSeq={latestBallSeq}
-                />
-              </section>
-            </>
-          )}
-        </div>
+              )}
 
-        <aside className="side-col" aria-label="Account, leaderboard, and fan chat">
-          <AuthPanel auth={auth} onAuthenticated={handleAuthenticated} onLogout={handleLogout} />
+              {activeTab === 'board' && (
+                <div className="panel-fade-in stack-gap">
+                  <LeaderboardPanel entries={leaderboard} currentUserId={auth?.user.id ?? null} />
+                  <AuthPanel auth={auth} onAuthenticated={handleAuthenticated} onLogout={handleLogout} />
+                </div>
+              )}
 
-          <LeaderboardPanel entries={leaderboard} currentUserId={auth?.user.id ?? null} />
+              {activeTab === 'ask' && (
+                <div className="panel-fade-in">
+                  <AskMatchPanel matchId={match.id} />
+                </div>
+              )}
+            </div>
 
-          {match && (
+            {/* Desktop main feed (always visible) */}
+            <section className="panel desktop-only-block" aria-label="Ball-by-ball updates">
+              <div className="panel-header">
+                <h2 className="panel-title-icon">
+                  <ActivityIcon width={16} height={16} className="icon-green" />
+                  Ball-by-Ball
+                </h2>
+                <span className="panel-meta">
+                  {balls.length > 0 ? `${balls.length} deliveries` : 'Awaiting feed'}
+                </span>
+              </div>
+              <BallFeed
+                balls={balls}
+                loading={loadingMatch || connectionState === 'connecting'}
+                latestBallSeq={latestBallSeq}
+              />
+            </section>
+          </div>
+
+          {/* Desktop sticky right rail (all interactive cards visible simultaneously) */}
+          <aside className="side-col desktop-only-flex" aria-label="Predictions, account, leaderboard, chat, and Q&A">
+            <AuthPanel auth={auth} onAuthenticated={handleAuthenticated} onLogout={handleLogout} />
+
+            <PredictionPanel
+              matchId={match.id}
+              auth={auth}
+              latestBall={latestBall}
+              nextTarget={nextTarget}
+              predictions={myPredictions}
+              onPredictionSubmitted={handlePredictionSubmitted}
+            />
+
+            <LeaderboardPanel entries={leaderboard} currentUserId={auth?.user.id ?? null} />
+
             <ChatPanel
               matchId={match.id}
               auth={auth}
               messages={chatMessages}
               onMessageSent={appendChatMessage}
             />
-          )}
-        </aside>
-      </main>
+
+            <AskMatchPanel matchId={match.id} />
+          </aside>
+        </main>
+      )}
     </div>
   );
 }

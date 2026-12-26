@@ -10,6 +10,15 @@ export interface AdminSeedConfig {
   password: string;
 }
 
+export type AiProviderKind = 'gemini' | 'groq' | 'openrouter' | 'none';
+
+export interface AiConfig {
+  provider: AiProviderKind;
+  geminiApiKey: string;
+  geminiModel: string;
+  timeoutMs: number;
+}
+
 export interface AppConfig {
   nodeEnv: string;
   port: number;
@@ -21,6 +30,7 @@ export interface AppConfig {
   simEnabled: boolean;
   simIntervalMs: number;
   simOversPerInnings: number;
+  ai: AiConfig;
 }
 
 function parseBoolean(value: string | undefined, fallback: boolean): boolean {
@@ -35,6 +45,14 @@ function parsePositiveInt(value: string | undefined, fallback: number): number {
   if (!value) return fallback;
   const parsed = Number.parseInt(value, 10);
   return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback;
+}
+
+function parseAiProvider(value: string | undefined): AiProviderKind {
+  const normalized = value?.trim().toLowerCase() || 'gemini';
+  if (normalized === 'none' || normalized === 'off' || normalized === 'disabled') return 'none';
+  if (normalized === 'groq') return 'groq';
+  if (normalized === 'openrouter') return 'openrouter';
+  return 'gemini';
 }
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
@@ -68,6 +86,13 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
   const simIntervalMs = Math.min(Math.max(requestedInterval, 250), 3000);
   const simOversPerInnings = parsePositiveInt(env.SIM_OVERS_PER_INNINGS, 20);
 
+  const ai: AiConfig = {
+    provider: parseAiProvider(env.AI_PROVIDER),
+    geminiApiKey: env.GEMINI_API_KEY?.trim() || '',
+    geminiModel: env.GEMINI_MODEL?.trim() || 'gemini-2.0-flash',
+    timeoutMs: Math.min(Math.max(parsePositiveInt(env.AI_TIMEOUT_MS, 4000), 500), 15_000),
+  };
+
   return {
     nodeEnv,
     port,
@@ -79,5 +104,6 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     simEnabled,
     simIntervalMs,
     simOversPerInnings,
+    ai,
   };
 }

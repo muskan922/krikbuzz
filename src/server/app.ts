@@ -3,13 +3,16 @@ import path from 'node:path';
 import express, { type Express } from 'express';
 import type { Repositories } from './db/repositories/types.js';
 import { apiNotFoundHandler, errorHandler } from './middleware/errorHandler.js';
+import { createAskRouter } from './routes/ask.js';
 import { createAuthRouter } from './routes/auth.js';
 import { createChatRouter } from './routes/chat.js';
 import { createHealthRouter } from './routes/health.js';
 import { createMatchesRouter } from './routes/matches.js';
 import { createPredictionsRouter } from './routes/predictions.js';
+import { AskService } from './services/askService.js';
 import type { AuthService } from './services/authService.js';
 import type { BallSimulator } from './services/ballSimulator.js';
+import { InningsSummaryService } from './services/inningsSummaryService.js';
 import { LocalModerationService, type ModerationService } from './services/moderationService.js';
 import { PredictionService } from './services/predictionService.js';
 import { SlidingWindowRateLimiter } from './services/rateLimiter.js';
@@ -21,6 +24,8 @@ export interface AppDependencies {
   simulator: BallSimulator;
   predictionService?: PredictionService;
   moderationService?: ModerationService;
+  askService?: AskService;
+  summaryService?: InningsSummaryService;
   chatRateLimiter?: SlidingWindowRateLimiter;
   hub?: LiveEventHub;
   clientDistDir?: string;
@@ -39,6 +44,12 @@ export function createApp(deps: AppDependencies): Express {
   const moderationService = deps.moderationService ?? new LocalModerationService();
   const chatRateLimiter =
     deps.chatRateLimiter ?? new SlidingWindowRateLimiter({ maxRequests: 5, windowMs: 10_000 });
+  const askService =
+    deps.askService ??
+    new AskService(deps.repos, null, {
+      oversPerInnings: deps.simulator.getOversPerInnings(),
+    });
+  const summaryService = deps.summaryService ?? new InningsSummaryService(deps.repos, null);
 
   app.use('/api', createHealthRouter());
   app.use('/api/auth', createAuthRouter(deps.authService));
@@ -55,6 +66,14 @@ export function createApp(deps: AppDependencies): Express {
       moderationService,
       rateLimiter: chatRateLimiter,
       hub: deps.hub,
+    })
+  );
+  app.use(
+    '/api/matches',
+    createAskRouter({
+      repos: deps.repos,
+      askService,
+      summaryService,
     })
   );
 

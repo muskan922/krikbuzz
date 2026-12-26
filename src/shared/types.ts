@@ -135,13 +135,49 @@ export interface ChatHistoryResponse {
   messages: ChatMessageDto[];
 }
 
+export interface CommentaryEvent {
+  type: 'commentary';
+  matchId: string;
+  seq: number;
+  commentary: string;
+}
+
+export interface InningsSummaryDto {
+  matchId: string;
+  innings: number;
+  highlights: [string, string, string];
+  createdAt: string;
+}
+
+export interface InningsSummaryEvent {
+  type: 'innings_summary';
+  matchId: string;
+  innings: number;
+  highlights: [string, string, string];
+}
+
+export interface InningsSummariesResponse {
+  matchId: string;
+  summaries: InningsSummaryDto[];
+}
+
+export interface AskResponse {
+  answer: string;
+}
+
 export interface WsErrorMessage {
   type: 'error';
   code?: number;
   error: string;
 }
 
-export type WsServerMessage = BallEvent | LeaderboardEvent | ChatEvent | WsErrorMessage;
+export type WsServerMessage =
+  | BallEvent
+  | CommentaryEvent
+  | InningsSummaryEvent
+  | LeaderboardEvent
+  | ChatEvent
+  | WsErrorMessage;
 
 export interface HealthResponse {
   status: 'ok';

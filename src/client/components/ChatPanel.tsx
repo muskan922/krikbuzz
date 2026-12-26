@@ -1,8 +1,33 @@
-import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { memo, useEffect, useRef, useState, type FormEvent } from 'react';
 import type { AuthResponse, ChatMessageDto } from '../../shared/types.js';
 import { HttpError, sendChatMessage } from '../api.js';
+import { ArrowDownIcon, MessageIcon, SendIcon } from './Icons.js';
+import { EmptyState } from './SkeletonCard.js';
 
 const CHAT_MAX_LENGTH = 280;
+
+const ChatMessageRow = memo(function ChatMessageRow({
+  msg,
+  isMine,
+}: {
+  msg: ChatMessageDto;
+  isMine: boolean;
+}) {
+  return (
+    <div className={`chat-item ${isMine ? 'chat-item-mine' : 'chat-item-other'}`}>
+      <div className="chat-item-head">
+        <span className="chat-author">{isMine ? 'You' : msg.user.name}</span>
+        <time className="chat-time" dateTime={msg.createdAt}>
+          {new Date(msg.createdAt).toLocaleTimeString([], {
+            hour: '2-digit',
+            minute: '2-digit',
+          })}
+        </time>
+      </div>
+      <p className="chat-text">{msg.text}</p>
+    </div>
+  );
+});
 
 interface ChatPanelProps {
   matchId: string;
@@ -15,20 +40,43 @@ export function ChatPanel({ matchId, auth, messages, onMessageSent }: ChatPanelP
   const [text, setText] = useState('');
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [errorTick, setErrorTick] = useState(0);
+  const [unseenCount, setUnseenCount] = useState(0);
   const listRef = useRef<HTMLDivElement | null>(null);
   const nearBottomRef = useRef(true);
+  const prevLenRef = useRef(messages.length);
+
+  const scrollToBottom = () => {
+    const el = listRef.current;
+    if (!el) return;
+    el.scrollTop = el.scrollHeight;
+    nearBottomRef.current = true;
+    setUnseenCount(0);
+  };
 
   const handleScroll = () => {
     const el = listRef.current;
     if (!el) return;
     const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
-    nearBottomRef.current = distanceFromBottom < 64;
+    const isNear = distanceFromBottom < 64;
+    nearBottomRef.current = isNear;
+    if (isNear && unseenCount > 0) {
+      setUnseenCount(0);
+    }
   };
 
   useEffect(() => {
+    const added = messages.length - prevLenRef.current;
+    prevLenRef.current = messages.length;
+    if (added <= 0) return;
+
     const el = listRef.current;
-    if (!el || !nearBottomRef.current) return;
-    el.scrollTop = el.scrollHeight;
+    if (!el) return;
+    if (nearBottomRef.current) {
+      el.scrollTop = el.scrollHeight;
+    } else {
+      setUnseenCount((count) => count + added);
+    }
   }, [messages.length]);
 
   const handleSubmit = async (event: FormEvent) => {
@@ -43,8 +91,10 @@ export function ChatPanel({ matchId, auth, messages, onMessageSent }: ChatPanelP
       const sent = await sendChatMessage(matchId, auth.token, trimmed);
       setText('');
       nearBottomRef.current = true;
+      setUnseenCount(0);
       onMessageSent(sent);
     } catch (err) {
+      setErrorTick((t) => t + 1);
       if (err instanceof HttpError) {
         if (err.status === 429) {
           setError(err.message);
@@ -64,38 +114,39 @@ export function ChatPanel({ matchId, auth, messages, onMessageSent }: ChatPanelP
   return (
     <section className="panel chat-panel" aria-label="Fan chat">
       <div className="panel-header">
-        <h2>Fan Chat</h2>
+        <h2 className="panel-title-icon">
+          <MessageIcon width={16} height={16} className="icon-blue" />
+          Fan Chat
+        </h2>
         <span className="panel-meta">5 msgs / 10s</span>
       </div>
 
-      <div
-        ref={listRef}
-        className="chat-list"
-        onScroll={handleScroll}
-        role="log"
-        aria-live="polite"
-        aria-relevant="additions"
-      >
-        {messages.length === 0 ? (
-          <p className="chat-empty">No messages yet. Start the match conversation.</p>
-        ) : (
-          messages.map((msg) => {
-            const isMine = auth?.user.id === msg.user.id;
-            return (
-              <div key={msg.id} className={`chat-item ${isMine ? 'chat-item-mine' : ''}`}>
-                <div className="chat-item-head">
-                  <span className="chat-author">{msg.user.name}</span>
-                  <time className="chat-time" dateTime={msg.createdAt}>
-                    {new Date(msg.createdAt).toLocaleTimeString([], {
-                      hour: '2-digit',
-                      minute: '2-digit',
-                    })}
-                  </time>
-                </div>
-                <p className="chat-text">{msg.text}</p>
-              </div>
-            );
-          })
+      <div className="chat-list-wrap">
+        <div
+          ref={listRef}
+          className="chat-list"
+          onScroll={handleScroll}
+          role="log"
+          aria-live="off"
+          aria-label="Chat messages"
+        >
+          {messages.length === 0 ? (
+            <EmptyState
+              title="Quiet in the stands"
+              description="Send the first message and join the live match conversation."
+            />
+          ) : (
+            messages.map((msg) => (
+              <ChatMessageRow key={msg.id} msg={msg} isMine={auth?.user.id === msg.user.id} />
+            ))
+          )}
+        </div>
+
+        {unseenCount > 0 && (
+          <button type="button" className="new-msg-pill" onClick={scrollToBottom}>
+            <ArrowDownIcon width={13} height={13} />
+            {unseenCount} new message{unseenCount === 1 ? '' : 's'}
+          </button>
         )}
       </div>
 
@@ -118,19 +169,21 @@ export function ChatPanel({ matchId, auth, messages, onMessageSent }: ChatPanelP
             />
             <button
               type="submit"
-              className="btn btn-primary btn-sm"
+              className="btn btn-primary btn-icon-send touch-target"
               disabled={sending || text.trim().length === 0}
+              aria-label="Send chat message"
             >
-              {sending ? '…' : 'Send'}
+              <SendIcon width={15} height={15} />
+              <span>{sending ? '…' : 'Send'}</span>
             </button>
           </div>
           <div className="chat-meta-row">
-            <span className="char-count">
+            <span className={`char-count ${text.length > 250 ? 'char-warn' : ''}`}>
               {text.length}/{CHAT_MAX_LENGTH}
             </span>
           </div>
           {error && (
-            <p className="form-error" role="alert">
+            <p key={errorTick} className="form-error shake-once" role="alert">
               {error}
             </p>
           )}

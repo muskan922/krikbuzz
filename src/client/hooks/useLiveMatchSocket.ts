@@ -1,5 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import type { BallEvent, ChatEvent, LeaderboardEvent, WsServerMessage } from '../../shared/types.js';
+import type {
+  BallEvent,
+  ChatEvent,
+  InningsSummaryEvent,
+  LeaderboardEvent,
+  WsServerMessage,
+} from '../../shared/types.js';
 import {
   clearMatchCache,
   loadCachedBalls,
@@ -37,6 +43,7 @@ export interface LiveSocketCallbacks {
   onBallReceived?: (ball: BallEvent) => void;
   onChatReceived?: (message: ChatEvent) => void;
   onLeaderboardReceived?: (event: LeaderboardEvent) => void;
+  onInningsSummaryReceived?: (event: InningsSummaryEvent) => void;
 }
 
 export function useLiveMatchSocket(
@@ -161,6 +168,24 @@ export function useLiveMatchSocket(
 
         if (msg.type === 'leaderboard') {
           callbacksRef.current.onLeaderboardReceived?.(msg);
+          return;
+        }
+
+        if (msg.type === 'innings_summary') {
+          callbacksRef.current.onInningsSummaryReceived?.(msg);
+          return;
+        }
+
+        if (msg.type === 'commentary') {
+          setBalls((prev) => {
+            const idx = prev.findIndex((item) => item.seq === msg.seq);
+            if (idx === -1) return prev;
+            if (prev[idx].commentary === msg.commentary) return prev;
+            const next = [...prev];
+            next[idx] = { ...next[idx], commentary: msg.commentary };
+            saveCachedBalls(matchId, next);
+            return next;
+          });
           return;
         }
 

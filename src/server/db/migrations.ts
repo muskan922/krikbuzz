@@ -105,6 +105,22 @@ const MIGRATIONS: Migration[] = [
       `);
     },
   },
+  {
+    version: 3,
+    name: 'innings_summaries',
+    up(db) {
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS innings_summaries (
+          match_id TEXT NOT NULL,
+          innings INTEGER NOT NULL CHECK (innings >= 1),
+          highlights_json TEXT NOT NULL,
+          created_at TEXT NOT NULL,
+          PRIMARY KEY (match_id, innings),
+          FOREIGN KEY (match_id) REFERENCES matches(id) ON DELETE CASCADE
+        );
+      `);
+    },
+  },
 ];
 
 export function runMigrations(db: SqliteDatabase): void {

@@ -96,3 +96,42 @@ export function clearMatchCache(matchId: string): void {
     // Ignore storage errors.
   }
 }
+
+const NOTIFY_WICKET_KEY = 'krikbuzz.notify.wickets';
+
+function cachedMatchKey(matchId: string): string {
+  return `krikbuzz.match.${matchId}.summary`;
+}
+
+export function loadWicketNotifyPref(): boolean {
+  try {
+    return window.localStorage.getItem(NOTIFY_WICKET_KEY) === 'true';
+  } catch {
+    return false;
+  }
+}
+
+export function saveWicketNotifyPref(enabled: boolean): void {
+  try {
+    window.localStorage.setItem(NOTIFY_WICKET_KEY, enabled ? 'true' : 'false');
+  } catch {
+    // Ignore storage errors.
+  }
+}
+
+export function saveCachedMatchSummary(matchId: string, summary: unknown): void {
+  try {
+    window.localStorage.setItem(cachedMatchKey(matchId), JSON.stringify(summary));
+  } catch {
+    // Ignore storage errors.
+  }
+}
+
+export function loadCachedMatchSummary<T>(matchId: string): T | null {
+  try {
+    const raw = window.localStorage.getItem(cachedMatchKey(matchId));
+    return raw ? (JSON.parse(raw) as T) : null;
+  } catch {
+    return null;
+  }
+}

@@ -1,5 +1,7 @@
+import { memo } from 'react';
 import type { BallEvent } from '../../shared/types.js';
-import { getOutcomeChip } from './ScoreCard.js';
+import { BallChip } from './BallChip.js';
+import { EmptyState, FeedSkeleton } from './SkeletonCard.js';
 
 interface OverGroup {
   key: string;
@@ -38,6 +40,46 @@ function groupByOverNewestFirst(balls: BallEvent[]): OverGroup[] {
   return groups;
 }
 
+const BallFeedItem = memo(function BallFeedItem({
+  ball,
+  isNew,
+}: {
+  ball: BallEvent;
+  isNew: boolean;
+}) {
+  const emphasis = ball.wicket
+    ? 'ball-row-wicket'
+    : ball.runs === 6
+      ? 'ball-row-six'
+      : ball.runs === 4
+        ? 'ball-row-four'
+        : '';
+
+  return (
+    <li className={`ball-row ${emphasis} ${isNew ? 'ball-row-new' : ''}`}>
+      <div className="ball-left">
+        <span className="ball-over">
+          {ball.over}.{ball.ballInOver}
+        </span>
+        <BallChip ball={ball} pop={isNew} />
+      </div>
+
+      <div className="ball-body">
+        <p className="ball-commentary">{ball.commentary}</p>
+        <p className="ball-meta-line">
+          <span>
+            {ball.bowler} → {ball.batter}
+            {ball.extraType === 'no_ball' && ball.runs > 0 ? ` (+${ball.runs} bat)` : ''}
+          </span>
+          <span className="ball-score-inline">
+            {ball.score.runs}/{ball.score.wickets} ({ball.score.overs}) · #{ball.seq}
+          </span>
+        </p>
+      </div>
+    </li>
+  );
+});
+
 interface BallFeedProps {
   balls: BallEvent[];
   loading: boolean;
@@ -46,18 +88,15 @@ interface BallFeedProps {
 
 export function BallFeed({ balls, loading, latestBallSeq }: BallFeedProps) {
   if (loading && balls.length === 0) {
-    return (
-      <div className="state-box" role="status">
-        Connecting to live ball-by-ball feed...
-      </div>
-    );
+    return <FeedSkeleton />;
   }
 
   if (balls.length === 0) {
     return (
-      <div className="state-box" role="status">
-        No deliveries yet. Waiting for the next ball...
-      </div>
+      <EmptyState
+        title="No deliveries yet"
+        description="Waiting for the next ball to arrive from the live stadium feed."
+      />
     );
   }
 
@@ -66,7 +105,11 @@ export function BallFeed({ balls, loading, latestBallSeq }: BallFeedProps) {
   return (
     <div className="over-groups" aria-label="Ball by ball commentary">
       {groups.map((group) => (
-        <section key={group.key} className="over-group" aria-label={`Innings ${group.innings}, Over ${group.over + 1}`}>
+        <section
+          key={group.key}
+          className="over-group"
+          aria-label={`Innings ${group.innings}, Over ${group.over + 1}`}
+        >
           <header className="over-header">
             <span className="over-title">
               Inn {group.innings} · Over {group.over + 1}
@@ -78,38 +121,13 @@ export function BallFeed({ balls, loading, latestBallSeq }: BallFeedProps) {
           </header>
 
           <ul className="ball-list">
-            {group.balls.map((ball) => {
-              const chip = getOutcomeChip(ball);
-              const isNew = latestBallSeq !== null && ball.seq === latestBallSeq;
-              return (
-                <li
-                  key={`${ball.matchId}-${ball.seq}`}
-                  className={`ball-row ${isNew ? 'ball-row-new' : ''}`}
-                >
-                  <div className="ball-left">
-                    <span className="ball-over">
-                      {ball.over}.{ball.ballInOver}
-                    </span>
-                    <span className={`outcome-chip outcome-${chip.tone}`} aria-label={`Outcome ${chip.label}`}>
-                      {chip.label}
-                    </span>
-                  </div>
-
-                  <div className="ball-body">
-                    <p className="ball-commentary">{ball.commentary}</p>
-                    <p className="ball-meta-line">
-                      <span>
-                        {ball.bowler} → {ball.batter}
-                        {ball.extraType === 'no_ball' && ball.runs > 0 ? ` (+${ball.runs} bat)` : ''}
-                      </span>
-                      <span className="ball-score-inline">
-                        {ball.score.runs}/{ball.score.wickets} ({ball.score.overs}) · #{ball.seq}
-                      </span>
-                    </p>
-                  </div>
-                </li>
-              );
-            })}
+            {group.balls.map((ball) => (
+              <BallFeedItem
+                key={`${ball.matchId}-${ball.seq}`}
+                ball={ball}
+                isNew={latestBallSeq !== null && ball.seq === latestBallSeq}
+              />
+            ))}
           </ul>
         </section>
       ))}

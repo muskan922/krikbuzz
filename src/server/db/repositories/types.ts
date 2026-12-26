@@ -146,8 +146,22 @@ export interface MatchRepository {
   updateStatus(id: string, status: MatchStatus, updatedAt: string): void;
 }
 
+export interface InningsSummaryRecord {
+  matchId: string;
+  innings: number;
+  highlights: [string, string, string];
+  createdAt: string;
+}
+
+export interface InningsSummaryRepository {
+  upsert(record: InningsSummaryRecord): InningsSummaryRecord;
+  findByMatch(matchId: string): InningsSummaryRecord[];
+  findByMatchAndInnings(matchId: string, innings: number): InningsSummaryRecord | null;
+}
+
 export interface BallRepository {
   insert(input: CreateBallInput): BallRecord;
+  updateCommentary(matchId: string, seq: number, commentary: string): boolean;
   findSince(matchId: string, sinceSeq: number): BallRecord[];
   findByInnings(matchId: string, innings: number): BallRecord[];
   findByOver(matchId: string, innings: number, overNumber: number): BallRecord[];
@@ -179,5 +193,6 @@ export interface Repositories {
   balls: BallRepository;
   predictions: PredictionRepository;
   chat: ChatRepository;
+  summaries: InningsSummaryRepository;
   runInTransaction<T>(fn: () => T): T;
 }
