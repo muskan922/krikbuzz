@@ -181,3 +181,48 @@ Example admin simulate call:
 curl -X POST http://localhost:3000/api/matches/demo/simulate \
   -H "Authorization: Bearer <admin-jwt>"
 ```
+
+## Part 3: Over Predictions, Leaderboard & Fan Chat
+
+### Database Migration v2
+Adds two tables:
+- `predictions`: `id`, `match_id`, `user_id`, `innings`, `over_number`, `bucket` (`0-5` | `6-10` | `11+`), `status` (`pending` | `scored`), `points`, `actual_runs`, `created_at`, `scored_at`
+  - Unique constraint `idx_predictions_unique_user_over (match_id, user_id, innings, over_number)`
+- `chat_messages`: `id`, `match_id`, `user_id`, `user_name`, `text`, `created_at`
+
+### Predictions API
+- `POST /api/matches/:id/predictions` (authenticated)
+  - Body: `{ "innings": 1, "over": 5, "bucket": "6-10" }`
+  - Allowed buckets: `"0-5"`, `"6-10"`, `"11+"`
+  - `over` is **0-indexed** (matching `BallEvent.over`: over `0` is displayed as Over 1).
+  - Server computes the next open `(innings, over)` strictly from persisted balls.
+  - Locks immediately when the first ball of that over (including a wide/no-ball) is bowled.
+  - Returns `401` unauth, `400` invalid bucket/future over, `409` duplicate or late/locked over.
+- `GET /api/matches/:id/predictions/me` (authenticated) — returns `{ nextTarget, predictions }`.
+- `GET /api/matches/:id/leaderboard` — returns ranked `{ userId, name, totalPoints, correctPredictions, totalScoredPredictions }` sorted by `totalPoints DESC, correctPredictions DESC, name ASC`.
+
+### Scoring Rules (Idempotent)
+When an over completes (or innings ends), total runs scored in that over (including extras) are calculated from stored balls:
+- Exact bucket match: **10 points**
+- Adjacent bucket (`0-5 ↔ 6-10`, `6-10 ↔ 11+`): **3 points**
+- Otherwise: **0 points**
+
+Scoring uses `WHERE id = ? AND status = 'pending'` inside a SQLite transaction, so repeating scoring or restarting the server never double-scores. After scoring, the server broadcasts:
+```json
+{
+  "type": "leaderboard",
+  "matchId": "demo",
+  "innings": 1,
+  "over": 0,
+  "actualRuns": 6,
+  "leaderboard": [ ... ]
+}
+```
+
+### Fan Chat API
+- `GET /api/matches/:id/chat?limit=50` — returns recent chat messages in chronological order (`limit` between 1 and 100).
+- `POST /api/matches/:id/chat` (authenticated)
+  - Body: `{ "text": "..." }` (trimmed, 1–280 characters)
+  - **Rate limit**: max **5 messages per user per 10 seconds** (sliding window). 6th message returns HTTP **`429`** with `Retry-After`. Per-user, never global.
+  - **Moderation**: deterministic `LocalModerationService` behind a pluggable `ModerationService` interface (ready for an LLM provider in Part 4). Blocks violent threats, harassment, severe profanity, and slurs with HTTP **`422`**, never storing or broadcasting blocked messages. Allows normal cricket talk, criticism, and mild slang.
+  - Accepted messages are stored in SQLite, broadcast over `/ws` as `{ "type": "chat", "id", "matchId", "user": { "id", "name" }, "text", "createdAt" }`, and returned with HTTP `201`.

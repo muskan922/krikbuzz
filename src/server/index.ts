@@ -7,6 +7,9 @@ import { runMigrations } from './db/migrations.js';
 import { createSqliteRepositories } from './db/repositories/index.js';
 import { AuthService } from './services/authService.js';
 import { BallSimulator } from './services/ballSimulator.js';
+import { LocalModerationService } from './services/moderationService.js';
+import { PredictionService } from './services/predictionService.js';
+import { SlidingWindowRateLimiter } from './services/rateLimiter.js';
 import { InMemoryLiveEventHub } from './ws/hub.js';
 import { LiveWebSocketServer } from './ws/wsServer.js';
 
@@ -30,16 +33,52 @@ async function main(): Promise<void> {
   }
 
   const hub = new InMemoryLiveEventHub();
+  const predictionService = new PredictionService(repos, {
+    oversPerInnings: config.simOversPerInnings,
+  });
+  const moderationService = new LocalModerationService();
+  const chatRateLimiter = new SlidingWindowRateLimiter({
+    maxRequests: 5,
+    windowMs: 10_000,
+  });
+
+  const maxLegalBallsPerInnings = config.simOversPerInnings * 6;
   const simulator = new BallSimulator(repos, {
     intervalMs: config.simIntervalMs,
     oversPerInnings: config.simOversPerInnings,
-    onBall: (ball) => hub.publishBall(ball),
+    onBall: (ball) => {
+      hub.publishBall(ball);
+
+      // Score predictions idempotently whenever an over completes or an innings ends.
+      const overCompleted = ball.legalBall && ball.score.legalBalls % 6 === 0;
+      const inningsEnded =
+        ball.score.wickets >= 10 || ball.score.legalBalls >= maxLegalBallsPerInnings;
+      if (overCompleted || inningsEnded) {
+        try {
+          const result = predictionService.scoreOver(ball.matchId, ball.innings, ball.over);
+          if (result.event) {
+            hub.publishEvent(ball.matchId, result.event);
+          }
+        } catch (err) {
+          console.error('[predictions] Failed to score over:', err);
+        }
+      }
+    },
   });
 
   simulator.ensureDemoMatch();
 
   const clientDistDir = path.resolve(process.cwd(), 'dist/client');
-  const app = createApp({ repos, authService, simulator, clientDistDir });
+  const app = createApp({
+    repos,
+    authService,
+    simulator,
+    predictionService,
+    moderationService,
+    chatRateLimiter,
+    hub,
+    clientDistDir,
+  });
   const server = http.createServer(app);
   const wsServer = new LiveWebSocketServer({
     server,

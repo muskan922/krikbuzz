@@ -1,4 +1,11 @@
-import type { ExtraType, MatchStatus, UserRole } from '../../../shared/types.js';
+import type {
+  ExtraType,
+  LeaderboardEntry,
+  MatchStatus,
+  PredictionBucket,
+  PredictionStatus,
+  UserRole,
+} from '../../../shared/types.js';
 
 export interface UserRecord {
   id: string;
@@ -82,6 +89,48 @@ export interface CreateBallInput {
   createdAt: string;
 }
 
+export interface PredictionRecord {
+  id: string;
+  matchId: string;
+  userId: string;
+  innings: number;
+  overNumber: number;
+  bucket: PredictionBucket;
+  status: PredictionStatus;
+  points: number | null;
+  actualRuns: number | null;
+  createdAt: string;
+  scoredAt: string | null;
+}
+
+export interface CreatePredictionInput {
+  id: string;
+  matchId: string;
+  userId: string;
+  innings: number;
+  overNumber: number;
+  bucket: PredictionBucket;
+  createdAt: string;
+}
+
+export interface ChatMessageRecord {
+  id: string;
+  matchId: string;
+  userId: string;
+  userName: string;
+  text: string;
+  createdAt: string;
+}
+
+export interface CreateChatMessageInput {
+  id: string;
+  matchId: string;
+  userId: string;
+  userName: string;
+  text: string;
+  createdAt: string;
+}
+
 export interface UserRepository {
   findByEmail(email: string): UserRecord | null;
   findById(id: string): UserRecord | null;
@@ -101,8 +150,23 @@ export interface BallRepository {
   insert(input: CreateBallInput): BallRecord;
   findSince(matchId: string, sinceSeq: number): BallRecord[];
   findByInnings(matchId: string, innings: number): BallRecord[];
+  findByOver(matchId: string, innings: number, overNumber: number): BallRecord[];
   findLatest(matchId: string): BallRecord | null;
   getMaxSeq(matchId: string): number;
+}
+
+export interface PredictionRepository {
+  create(input: CreatePredictionInput): PredictionRecord;
+  findByUserAndOver(matchId: string, userId: string, innings: number, overNumber: number): PredictionRecord | null;
+  findByUserForMatch(matchId: string, userId: string): PredictionRecord[];
+  findPendingByOver(matchId: string, innings: number, overNumber: number): PredictionRecord[];
+  markScored(id: string, points: number, actualRuns: number, scoredAt: string): boolean;
+  getLeaderboard(matchId: string): LeaderboardEntry[];
+}
+
+export interface ChatRepository {
+  create(input: CreateChatMessageInput): ChatMessageRecord;
+  findRecent(matchId: string, limit: number): ChatMessageRecord[];
 }
 
 /**
@@ -113,5 +177,7 @@ export interface Repositories {
   users: UserRepository;
   matches: MatchRepository;
   balls: BallRepository;
+  predictions: PredictionRepository;
+  chat: ChatRepository;
   runInTransaction<T>(fn: () => T): T;
 }

@@ -310,6 +310,10 @@ export class BallSimulator {
     return ballEvent;
   }
 
+  getOversPerInnings(): number {
+    return this.maxLegalBallsPerInnings / 6;
+  }
+
   private createFreshInningsState(match: MatchRecord, innings: number): InningsState {
     const teams = getTeamsForInnings(match, innings);
     return {

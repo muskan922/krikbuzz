@@ -2,14 +2,21 @@ import type {
   AuthResponse,
   BallEvent,
   BallsResponse,
+  ChatEvent,
+  ChatHistoryResponse,
   HealthResponse,
+  LeaderboardResponse,
   MatchesResponse,
+  PredictionBucket,
+  PredictionDto,
+  PredictionsMeResponse,
 } from '../shared/types.js';
 
 export class HttpError extends Error {
   constructor(
     public readonly status: number,
-    message: string
+    message: string,
+    public readonly reason?: string
   ) {
     super(message);
     this.name = 'HttpError';
@@ -28,13 +35,15 @@ async function fetchJson<T>(url: string, init?: RequestInit): Promise<T> {
 
   if (!response.ok) {
     let message = `Request failed (${response.status})`;
+    let reason: string | undefined;
     try {
-      const payload = (await response.json()) as { error?: string };
+      const payload = (await response.json()) as { error?: string; reason?: string };
       if (payload?.error) message = payload.error;
+      if (payload?.reason) reason = payload.reason;
     } catch {
       // Keep default status message.
     }
-    throw new HttpError(response.status, message);
+    throw new HttpError(response.status, message, reason);
   }
 
   return (await response.json()) as T;
@@ -75,5 +84,53 @@ export function simulateNextBall(matchId: string, token: string): Promise<BallEv
     headers: {
       Authorization: `Bearer ${token}`,
     },
+  });
+}
+
+export function getMyPredictions(
+  matchId: string,
+  token: string,
+  signal?: AbortSignal
+): Promise<PredictionsMeResponse> {
+  return fetchJson<PredictionsMeResponse>(`/api/matches/${encodeURIComponent(matchId)}/predictions/me`, {
+    headers: { Authorization: `Bearer ${token}` },
+    signal,
+  });
+}
+
+export function submitPrediction(
+  matchId: string,
+  token: string,
+  payload: { innings: number; over: number; bucket: PredictionBucket }
+): Promise<PredictionDto> {
+  return fetchJson<PredictionDto>(`/api/matches/${encodeURIComponent(matchId)}/predictions`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${token}` },
+    body: JSON.stringify(payload),
+  });
+}
+
+export function getLeaderboard(matchId: string, signal?: AbortSignal): Promise<LeaderboardResponse> {
+  return fetchJson<LeaderboardResponse>(`/api/matches/${encodeURIComponent(matchId)}/leaderboard`, {
+    signal,
+  });
+}
+
+export function getChatHistory(
+  matchId: string,
+  limit = 50,
+  signal?: AbortSignal
+): Promise<ChatHistoryResponse> {
+  const params = new URLSearchParams({ limit: String(limit) });
+  return fetchJson<ChatHistoryResponse>(`/api/matches/${encodeURIComponent(matchId)}/chat?${params.toString()}`, {
+    signal,
+  });
+}
+
+export function sendChatMessage(matchId: string, token: string, text: string): Promise<ChatEvent> {
+  return fetchJson<ChatEvent>(`/api/matches/${encodeURIComponent(matchId)}/chat`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${token}` },
+    body: JSON.stringify({ text }),
   });
 }

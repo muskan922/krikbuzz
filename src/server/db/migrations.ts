@@ -62,6 +62,49 @@ const MIGRATIONS: Migration[] = [
       `);
     },
   },
+  {
+    version: 2,
+    name: 'predictions_and_chat',
+    up(db) {
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS predictions (
+          id TEXT PRIMARY KEY,
+          match_id TEXT NOT NULL,
+          user_id TEXT NOT NULL,
+          innings INTEGER NOT NULL CHECK (innings >= 1),
+          over_number INTEGER NOT NULL CHECK (over_number >= 0),
+          bucket TEXT NOT NULL CHECK (bucket IN ('0-5', '6-10', '11+')),
+          status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'scored')),
+          points INTEGER,
+          actual_runs INTEGER,
+          created_at TEXT NOT NULL,
+          scored_at TEXT,
+          FOREIGN KEY (match_id) REFERENCES matches(id) ON DELETE CASCADE,
+          FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+        );
+
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_predictions_unique_user_over
+          ON predictions (match_id, user_id, innings, over_number);
+
+        CREATE INDEX IF NOT EXISTS idx_predictions_match_innings_over_status
+          ON predictions (match_id, innings, over_number, status);
+
+        CREATE TABLE IF NOT EXISTS chat_messages (
+          id TEXT PRIMARY KEY,
+          match_id TEXT NOT NULL,
+          user_id TEXT NOT NULL,
+          user_name TEXT NOT NULL,
+          text TEXT NOT NULL,
+          created_at TEXT NOT NULL,
+          FOREIGN KEY (match_id) REFERENCES matches(id) ON DELETE CASCADE,
+          FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_chat_messages_match_created
+          ON chat_messages (match_id, created_at);
+      `);
+    },
+  },
 ];
 
 export function runMigrations(db: SqliteDatabase): void {

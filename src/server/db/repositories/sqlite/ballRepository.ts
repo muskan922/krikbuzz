@@ -112,6 +112,18 @@ export class SqliteBallRepository implements BallRepository {
     return rows.map(mapBall);
   }
 
+  findByOver(matchId: string, innings: number, overNumber: number): BallRecord[] {
+    const rows = this.db
+      .prepare(
+        `SELECT ${BALL_COLUMNS}
+         FROM balls
+         WHERE match_id = ? AND innings = ? AND over_number = ?
+         ORDER BY seq ASC`
+      )
+      .all(matchId, innings, overNumber) as BallRow[];
+    return rows.map(mapBall);
+  }
+
   findLatest(matchId: string): BallRecord | null {
     const row = this.db
       .prepare(

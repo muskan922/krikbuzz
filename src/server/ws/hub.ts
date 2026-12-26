@@ -1,42 +1,37 @@
-import type { BallEvent } from '../../shared/types.js';
+import type { BallEvent, WsServerMessage } from '../../shared/types.js';
 
-export type BallBroadcastListener = (payload: string, ball: BallEvent) => void;
+export type HubEventListener = (payload: string, event: WsServerMessage) => void;
 
 /**
- * Storage/transport-agnostic pub/sub hub for live match deliveries.
+ * Storage/transport-agnostic pub/sub hub for live match deliveries and events.
  * Swap InMemoryLiveEventHub for a Redis pub/sub implementation later
- * without changing BallSimulator or LiveWebSocketServer.
+ * without changing BallSimulator, PredictionService, chat routes, or LiveWebSocketServer.
  */
 export interface LiveEventHub {
   publishBall(ball: BallEvent): void;
-  subscribe(matchId: string, listener: BallBroadcastListener): () => void;
+  publishEvent(matchId: string, event: Exclude<WsServerMessage, BallEvent>): void;
+  subscribe(matchId: string, listener: HubEventListener): () => void;
   subscriberCount(matchId?: string): number;
   close(): void;
 }
 
 /**
  * Single-node in-memory event hub.
- * Serializes each BallEvent to JSON once per broadcast and fans out the
+ * Serializes each event to JSON once per broadcast and fans out the
  * exact payload string to every listener subscribed to that matchId.
  */
 export class InMemoryLiveEventHub implements LiveEventHub {
-  private readonly channels = new Map<string, Set<BallBroadcastListener>>();
+  private readonly channels = new Map<string, Set<HubEventListener>>();
 
   publishBall(ball: BallEvent): void {
-    const listeners = this.channels.get(ball.matchId);
-    if (!listeners || listeners.size === 0) return;
-
-    const payload = JSON.stringify(ball);
-    for (const listener of listeners) {
-      try {
-        listener(payload, ball);
-      } catch (err) {
-        console.error('[ws-hub] Listener failed during broadcast:', err);
-      }
-    }
+    this.dispatch(ball.matchId, ball);
   }
 
-  subscribe(matchId: string, listener: BallBroadcastListener): () => void {
+  publishEvent(matchId: string, event: Exclude<WsServerMessage, BallEvent>): void {
+    this.dispatch(matchId, event);
+  }
+
+  subscribe(matchId: string, listener: HubEventListener): () => void {
     let listeners = this.channels.get(matchId);
     if (!listeners) {
       listeners = new Set();
@@ -70,5 +65,19 @@ export class InMemoryLiveEventHub implements LiveEventHub {
 
   close(): void {
     this.channels.clear();
+  }
+
+  private dispatch(matchId: string, event: WsServerMessage): void {
+    const listeners = this.channels.get(matchId);
+    if (!listeners || listeners.size === 0) return;
+
+    const payload = JSON.stringify(event);
+    for (const listener of listeners) {
+      try {
+        listener(payload, event);
+      } catch (err) {
+        console.error('[ws-hub] Listener failed during broadcast:', err);
+      }
+    }
   }
 }

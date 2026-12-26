@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import type { BallEvent, WsServerMessage } from '../../shared/types.js';
+import type { BallEvent, ChatEvent, LeaderboardEvent, WsServerMessage } from '../../shared/types.js';
 import {
   clearMatchCache,
   loadCachedBalls,
@@ -33,10 +33,16 @@ export interface UseLiveMatchSocketResult {
   reconnectNow: () => void;
 }
 
+export interface LiveSocketCallbacks {
+  onBallReceived?: (ball: BallEvent) => void;
+  onChatReceived?: (message: ChatEvent) => void;
+  onLeaderboardReceived?: (event: LeaderboardEvent) => void;
+}
+
 export function useLiveMatchSocket(
   matchId: string | null,
   serverKnownLastSeq: number | null,
-  onBallReceived?: (ball: BallEvent) => void
+  callbacks: LiveSocketCallbacks = {}
 ): UseLiveMatchSocketResult {
   const [balls, setBalls] = useState<BallEvent[]>(() => (matchId ? loadCachedBalls(matchId) : []));
   const [lastSeq, setLastSeq] = useState<number>(() => (matchId ? loadLastSeq(matchId) : 0));
@@ -51,8 +57,8 @@ export function useLiveMatchSocket(
   const attemptRef = useRef(0);
   const retryTimerRef = useRef<number | null>(null);
   const socketRef = useRef<WebSocket | null>(null);
-  const onBallRef = useRef(onBallReceived);
-  onBallRef.current = onBallReceived;
+  const callbacksRef = useRef(callbacks);
+  callbacksRef.current = callbacks;
 
   const resetForFreshReplay = useCallback((id: string) => {
     clearMatchCache(id);
@@ -148,6 +154,16 @@ export function useLiveMatchSocket(
           return;
         }
 
+        if (msg.type === 'chat') {
+          callbacksRef.current.onChatReceived?.(msg);
+          return;
+        }
+
+        if (msg.type === 'leaderboard') {
+          callbacksRef.current.onLeaderboardReceived?.(msg);
+          return;
+        }
+
         if (msg.type !== 'ball') return;
 
         // Ignore older or duplicate deliveries strictly by seq.
@@ -170,7 +186,7 @@ export function useLiveMatchSocket(
           return trimmed;
         });
 
-        onBallRef.current?.(msg);
+        callbacksRef.current.onBallReceived?.(msg);
       };
 
       ws.onerror = () => {

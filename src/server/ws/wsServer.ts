@@ -2,7 +2,7 @@ import type { IncomingMessage, Server as HttpServer } from 'node:http';
 import type { Duplex } from 'node:stream';
 import { WebSocket, WebSocketServer, type RawData } from 'ws';
 import { z } from 'zod';
-import type { BallEvent, WsErrorMessage } from '../../shared/types.js';
+import type { BallEvent, WsErrorMessage, WsServerMessage } from '../../shared/types.js';
 import type { Repositories } from '../db/repositories/types.js';
 import { toBallEvent } from '../services/scoring.js';
 import type { LiveEventHub } from './hub.js';
@@ -28,7 +28,7 @@ const sinceSchema = z
 
 interface QueuedDelivery {
   payload: string;
-  ball: BallEvent;
+  event: WsServerMessage;
 }
 
 interface ClientConnection {
@@ -278,19 +278,21 @@ export class LiveWebSocketServer {
 
     // Subscribe BEFORE querying stored replay balls so any concurrent live ball
     // is captured in client.queue and flushed strictly after replay without gaps.
-    client.unsubscribe = this.options.hub.subscribe(client.matchId, (payload, ball) => {
+    client.unsubscribe = this.options.hub.subscribe(client.matchId, (payload, event) => {
       if (client.ws.readyState !== WebSocket.OPEN) {
         this.cleanupClient(client);
         return;
       }
 
       if (client.state === 'replaying') {
-        client.queue.push({ payload, ball });
+        client.queue.push({ payload, event });
         return;
       }
 
-      if (ball.seq <= client.lastSentSeq) return;
-      client.lastSentSeq = ball.seq;
+      if (event.type === 'ball') {
+        if (event.seq <= client.lastSentSeq) return;
+        client.lastSentSeq = event.seq;
+      }
       this.sendPayload(client, payload);
     });
 
@@ -311,12 +313,27 @@ export class LiveWebSocketServer {
         }
       }
 
-      // Drain any live balls queued during replay in ascending seq order, skipping duplicates.
+      // Drain any live balls queued during replay in ascending seq order (deduped),
+      // followed by any non-ball events (chat, leaderboard) received during replay.
       if (client.queue.length > 0) {
-        client.queue.sort((a, b) => a.ball.seq - b.ball.seq);
+        const queuedBalls: Array<{ payload: string; event: BallEvent }> = [];
+        const queuedOther: QueuedDelivery[] = [];
         for (const item of client.queue) {
-          if (item.ball.seq <= client.lastSentSeq) continue;
-          client.lastSentSeq = item.ball.seq;
+          if (item.event.type === 'ball') {
+            queuedBalls.push({ payload: item.payload, event: item.event });
+          } else {
+            queuedOther.push(item);
+          }
+        }
+        queuedBalls.sort((a, b) => a.event.seq - b.event.seq);
+        for (const item of queuedBalls) {
+          if (item.event.seq <= client.lastSentSeq) continue;
+          client.lastSentSeq = item.event.seq;
+          if (!this.sendPayload(client, item.payload)) {
+            return;
+          }
+        }
+        for (const item of queuedOther) {
           if (!this.sendPayload(client, item.payload)) {
             return;
           }

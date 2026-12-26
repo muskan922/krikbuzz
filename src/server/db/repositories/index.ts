@@ -1,7 +1,9 @@
 import type { SqliteDatabase } from '../index.js';
 import type { Repositories } from './types.js';
 import { SqliteBallRepository } from './sqlite/ballRepository.js';
+import { SqliteChatRepository } from './sqlite/chatRepository.js';
 import { SqliteMatchRepository } from './sqlite/matchRepository.js';
+import { SqlitePredictionRepository } from './sqlite/predictionRepository.js';
 import { SqliteUserRepository } from './sqlite/userRepository.js';
 
 export function createSqliteRepositories(db: SqliteDatabase): Repositories {
@@ -9,6 +11,8 @@ export function createSqliteRepositories(db: SqliteDatabase): Repositories {
     users: new SqliteUserRepository(db),
     matches: new SqliteMatchRepository(db),
     balls: new SqliteBallRepository(db),
+    predictions: new SqlitePredictionRepository(db),
+    chat: new SqliteChatRepository(db),
     runInTransaction<T>(fn: () => T): T {
       const tx = db.transaction(fn);
       return tx();

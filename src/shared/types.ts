@@ -65,13 +65,83 @@ export interface MatchSummary {
   updatedAt: string;
 }
 
+export const PREDICTION_BUCKETS = ['0-5', '6-10', '11+'] as const;
+export type PredictionBucket = (typeof PREDICTION_BUCKETS)[number];
+export type PredictionStatus = 'pending' | 'scored';
+
+export interface PredictionDto {
+  id: string;
+  matchId: string;
+  userId: string;
+  innings: number;
+  over: number;
+  bucket: PredictionBucket;
+  status: PredictionStatus;
+  points: number | null;
+  actualRuns: number | null;
+  createdAt: string;
+  scoredAt: string | null;
+}
+
+export interface PredictionTarget {
+  innings: number;
+  over: number;
+  locked: boolean;
+}
+
+export interface PredictionsMeResponse {
+  nextTarget: PredictionTarget;
+  predictions: PredictionDto[];
+}
+
+export interface LeaderboardEntry {
+  userId: string;
+  name: string;
+  totalPoints: number;
+  correctPredictions: number;
+  totalScoredPredictions: number;
+}
+
+export interface LeaderboardResponse {
+  matchId: string;
+  leaderboard: LeaderboardEntry[];
+}
+
+export interface LeaderboardEvent {
+  type: 'leaderboard';
+  matchId: string;
+  innings: number;
+  over: number;
+  actualRuns: number;
+  leaderboard: LeaderboardEntry[];
+}
+
+export interface ChatMessageDto {
+  id: string;
+  matchId: string;
+  user: {
+    id: string;
+    name: string;
+  };
+  text: string;
+  createdAt: string;
+}
+
+export interface ChatEvent extends ChatMessageDto {
+  type: 'chat';
+}
+
+export interface ChatHistoryResponse {
+  messages: ChatMessageDto[];
+}
+
 export interface WsErrorMessage {
   type: 'error';
   code?: number;
   error: string;
 }
 
-export type WsServerMessage = BallEvent | WsErrorMessage;
+export type WsServerMessage = BallEvent | LeaderboardEvent | ChatEvent | WsErrorMessage;
 
 export interface HealthResponse {
   status: 'ok';
@@ -87,5 +157,6 @@ export interface BallsResponse {
 
 export interface ApiErrorBody {
   error: string;
+  reason?: string;
   details?: unknown;
 }
