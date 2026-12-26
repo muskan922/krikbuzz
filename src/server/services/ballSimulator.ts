@@ -77,6 +77,8 @@ export interface SimulatorOptions {
   intervalMs: number;
   oversPerInnings: number;
   random?: () => number;
+  /** Called strictly after each ball is persisted in the database. */
+  onBall?: (ball: BallEvent) => void;
 }
 
 export class MatchNotFoundError extends Error {
@@ -187,6 +189,8 @@ export class BallSimulator {
         ? buildScoreSummary(latest.scoreRuns, latest.scoreWickets, latest.scoreLegalBalls)
         : buildScoreSummary(0, 0, 0);
     const { battingTeam, bowlingTeam } = getTeamNamesForInnings(match, activeInnings);
+    const inningsState = this.reconstructInningsState(match, activeInnings);
+    const currentBowler = inningsState.bowlingRotation[inningsState.bowlerIndex % inningsState.bowlingRotation.length];
 
     return {
       id: match.id,
@@ -199,6 +203,11 @@ export class BallSimulator {
       bowlingTeam,
       lastSeq: latest ? latest.seq : 0,
       score,
+      currentBatters: {
+        striker: inningsState.striker,
+        nonStriker: inningsState.nonStriker,
+      },
+      currentBowler,
       createdAt: match.createdAt,
       updatedAt: match.updatedAt,
     };
@@ -231,7 +240,7 @@ export class BallSimulator {
   }
 
   simulateNextBall(matchId: string): BallEvent {
-    return this.repos.runInTransaction(() => {
+    const ballEvent = this.repos.runInTransaction(() => {
       const match = this.repos.matches.findById(matchId);
       if (!match) {
         throw new MatchNotFoundError(matchId);
@@ -295,6 +304,10 @@ export class BallSimulator {
       this.repos.matches.updateCurrentInnings(matchId, state.innings, createdAt);
       return toBallEvent(inserted);
     });
+
+    // Broadcast strictly AFTER the SQLite transaction commits.
+    this.options.onBall?.(ballEvent);
+    return ballEvent;
   }
 
   private createFreshInningsState(match: MatchRecord, innings: number): InningsState {

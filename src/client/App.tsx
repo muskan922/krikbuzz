@@ -1,73 +1,92 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import type { BallEvent, MatchSummary } from '../shared/types.js';
-import { getHealth, getMatchBalls, getMatches } from './api.js';
+import type { AuthResponse, MatchSummary } from '../shared/types.js';
+import { getMatches, simulateNextBall } from './api.js';
+import { AuthPanel } from './components/AuthPanel.js';
 import { BallFeed } from './components/BallFeed.js';
+import { ConnectionBadge } from './components/ConnectionBadge.js';
 import { ScoreCard } from './components/ScoreCard.js';
+import { useLiveMatchSocket } from './hooks/useLiveMatchSocket.js';
+import { clearStoredAuth, loadStoredAuth, saveStoredAuth } from './storage.js';
 
-const POLL_INTERVAL_MS = 2500;
-const MAX_KEPT_BALLS = 200;
+const DEMO_MATCH_ID = 'demo';
 
 export function App() {
-  const [apiHealth, setApiHealth] = useState<'loading' | 'ok' | 'error'>('loading');
-  const [demoMatch, setDemoMatch] = useState<MatchSummary | null>(null);
-  const [balls, setBalls] = useState<BallEvent[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
-  const [lastUpdated, setLastUpdated] = useState<string | null>(null);
-  const lastSeqRef = useRef(0);
+  const [match, setMatch] = useState<MatchSummary | null>(null);
+  const [loadingMatch, setLoadingMatch] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
 
-  const pollOnce = useCallback(async (signal?: AbortSignal) => {
+  const [auth, setAuth] = useState<AuthResponse | null>(() => loadStoredAuth());
+  const [simulating, setSimulating] = useState(false);
+  const [simError, setSimError] = useState<string | null>(null);
+
+  const refreshTimerRef = useRef<number | null>(null);
+
+  const loadMatch = useCallback(async (signal?: AbortSignal) => {
     try {
-      const [healthRes, matchesRes] = await Promise.all([getHealth(signal), getMatches(signal)]);
-      setApiHealth(healthRes.status === 'ok' ? 'ok' : 'error');
-
-      const foundDemo = matchesRes.matches.find((match) => match.id === 'demo') ?? matchesRes.matches[0] ?? null;
-      setDemoMatch(foundDemo);
-
-      if (foundDemo) {
-        const ballsRes = await getMatchBalls(foundDemo.id, lastSeqRef.current, signal);
-        if (ballsRes.balls.length > 0) {
-          const newestSeq = ballsRes.balls[ballsRes.balls.length - 1].seq;
-          lastSeqRef.current = Math.max(lastSeqRef.current, newestSeq);
-          setBalls((prev) => {
-            const seen = new Set(prev.map((item) => item.seq));
-            const merged = [...prev];
-            for (const ball of ballsRes.balls) {
-              if (!seen.has(ball.seq)) merged.push(ball);
-            }
-            return merged.slice(-MAX_KEPT_BALLS);
-          });
-        }
-      }
-
-      setError(null);
-      setLastUpdated(new Date().toLocaleTimeString());
+      const response = await getMatches(signal);
+      const found = response.matches.find((item) => item.id === DEMO_MATCH_ID) ?? response.matches[0] ?? null;
+      setMatch(found);
+      setLoadError(null);
     } catch (err) {
       if (signal?.aborted) return;
-      setApiHealth('error');
-      setError(err instanceof Error ? err.message : 'Unable to reach server.');
+      setLoadError(err instanceof Error ? err.message : 'Unable to load match details.');
     } finally {
       if (!signal?.aborted) {
-        setLoading(false);
+        setLoadingMatch(false);
       }
     }
   }, []);
 
   useEffect(() => {
     const controller = new AbortController();
-    void pollOnce(controller.signal);
-
-    const timer = window.setInterval(() => {
-      void pollOnce(controller.signal);
-    }, POLL_INTERVAL_MS);
-
+    void loadMatch(controller.signal);
     return () => {
       controller.abort();
-      window.clearInterval(timer);
+      if (refreshTimerRef.current !== null) {
+        window.clearTimeout(refreshTimerRef.current);
+      }
     };
-  }, [pollOnce]);
+  }, [loadMatch]);
+
+  // Refresh match summary (current batters/bowler) smoothly after each live ball.
+  const handleBallReceived = useCallback(() => {
+    if (refreshTimerRef.current !== null) return;
+    refreshTimerRef.current = window.setTimeout(() => {
+      refreshTimerRef.current = null;
+      void loadMatch();
+    }, 150);
+  }, [loadMatch]);
+
+  const { balls, lastSeq, latestBallSeq, connectionState, socketError, reconnectAttempt, reconnectNow } =
+    useLiveMatchSocket(match?.id ?? null, match?.lastSeq ?? null, handleBallReceived);
+
+  const handleAuthenticated = useCallback((nextAuth: AuthResponse) => {
+    saveStoredAuth(nextAuth);
+    setAuth(nextAuth);
+    setSimError(null);
+  }, []);
+
+  const handleLogout = useCallback(() => {
+    clearStoredAuth();
+    setAuth(null);
+    setSimError(null);
+  }, []);
+
+  const handleSimulateBall = useCallback(async () => {
+    if (!auth || !match) return;
+    setSimulating(true);
+    setSimError(null);
+    try {
+      await simulateNextBall(match.id, auth.token);
+    } catch (err) {
+      setSimError(err instanceof Error ? err.message : 'Could not simulate next ball.');
+    } finally {
+      setSimulating(false);
+    }
+  }, [auth, match]);
 
   const latestBall = balls.length > 0 ? balls[balls.length - 1] : null;
+  const isAdmin = auth?.user.role === 'admin';
 
   return (
     <div className="app-shell">
@@ -78,52 +97,79 @@ export function App() {
           </span>
           <div>
             <h1>Krikbuzz Live</h1>
-            <p className="brand-sub">Part 1 · REST Polling Shell</p>
+            <p className="brand-sub">Live Match Centre</p>
           </div>
         </div>
 
-        <div className="health-group" aria-live="polite">
-          <span className={`health-chip health-${apiHealth}`}>
-            <span className="status-dot" aria-hidden="true" />
-            API: {apiHealth === 'ok' ? 'OK' : apiHealth === 'loading' ? 'Checking...' : 'Offline'}
-          </span>
-          {lastUpdated && <span className="updated-text">Updated {lastUpdated}</span>}
+        <div className="top-status">
+          <ConnectionBadge state={connectionState} reconnectAttempt={reconnectAttempt} />
+          {lastSeq > 0 && <span className="seq-chip">Seq #{lastSeq}</span>}
         </div>
       </header>
 
-      <main className="main-content">
-        {error && (
-          <div className="error-banner" role="alert">
-            <span>{error}</span>
-            <button type="button" className="retry-btn" onClick={() => void pollOnce()}>
-              Retry
-            </button>
-          </div>
-        )}
+      {(loadError || socketError) && (
+        <div className="alert-banner" role="alert">
+          <span>{loadError ?? socketError}</span>
+          <button
+            type="button"
+            className="btn btn-secondary btn-sm"
+            onClick={() => {
+              void loadMatch();
+              reconnectNow();
+            }}
+          >
+            Reconnect
+          </button>
+        </div>
+      )}
 
-        {loading && !demoMatch ? (
-          <div className="state-box" role="status">
-            Connecting to Krikbuzz Live server...
-          </div>
-        ) : !demoMatch ? (
-          <div className="state-box" role="status">
-            No live matches found.
-          </div>
-        ) : (
-          <>
-            <ScoreCard match={demoMatch} latestBall={latestBall} />
+      {connectionState === 'reconnecting' && !socketError && (
+        <div className="info-banner" role="status">
+          Reconnecting to live stream… missed balls will replay automatically from seq #{lastSeq}.
+        </div>
+      )}
 
-            <section className="panel" aria-label="Ball by ball feed">
-              <div className="panel-header">
-                <h3>Ball-by-Ball</h3>
-                <span className="panel-meta">
-                  {balls.length > 0 ? `Latest seq #${lastSeqRef.current}` : 'Polling every 2.5s'}
-                </span>
-              </div>
-              <BallFeed balls={balls} loading={loading} />
-            </section>
-          </>
-        )}
+      <main className="layout-grid">
+        <div className="main-col">
+          {loadingMatch && !match ? (
+            <div className="state-box" role="status">
+              Loading live match centre...
+            </div>
+          ) : !match ? (
+            <div className="state-box" role="status">
+              No live match available.
+            </div>
+          ) : (
+            <>
+              <ScoreCard
+                match={match}
+                latestBall={latestBall}
+                isAdmin={isAdmin}
+                simulating={simulating}
+                simError={simError}
+                onSimulateBall={() => void handleSimulateBall()}
+              />
+
+              <section className="panel" aria-label="Ball-by-ball updates">
+                <div className="panel-header">
+                  <h2>Ball-by-Ball</h2>
+                  <span className="panel-meta">
+                    {balls.length > 0 ? `${balls.length} deliveries loaded` : 'Awaiting feed'}
+                  </span>
+                </div>
+                <BallFeed
+                  balls={balls}
+                  loading={loadingMatch || connectionState === 'connecting'}
+                  latestBallSeq={latestBallSeq}
+                />
+              </section>
+            </>
+          )}
+        </div>
+
+        <aside className="side-col" aria-label="Account and controls">
+          <AuthPanel auth={auth} onAuthenticated={handleAuthenticated} onLogout={handleLogout} />
+        </aside>
       </main>
     </div>
   );

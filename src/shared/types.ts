@@ -43,6 +43,11 @@ export interface BallEvent {
   createdAt: string;
 }
 
+export interface ActiveBatters {
+  striker: string;
+  nonStriker: string;
+}
+
 export interface MatchSummary {
   id: string;
   title: string;
@@ -54,9 +59,19 @@ export interface MatchSummary {
   bowlingTeam: string;
   lastSeq: number;
   score: ScoreSummary;
+  currentBatters?: ActiveBatters;
+  currentBowler?: string;
   createdAt: string;
   updatedAt: string;
 }
+
+export interface WsErrorMessage {
+  type: 'error';
+  code?: number;
+  error: string;
+}
+
+export type WsServerMessage = BallEvent | WsErrorMessage;
 
 export interface HealthResponse {
   status: 'ok';

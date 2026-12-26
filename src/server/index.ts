@@ -1,3 +1,4 @@
+import http from 'node:http';
 import path from 'node:path';
 import { createApp } from './app.js';
 import { loadConfig } from './config.js';
@@ -6,6 +7,8 @@ import { runMigrations } from './db/migrations.js';
 import { createSqliteRepositories } from './db/repositories/index.js';
 import { AuthService } from './services/authService.js';
 import { BallSimulator } from './services/ballSimulator.js';
+import { InMemoryLiveEventHub } from './ws/hub.js';
+import { LiveWebSocketServer } from './ws/wsServer.js';
 
 async function main(): Promise<void> {
   const config = loadConfig();
@@ -26,12 +29,25 @@ async function main(): Promise<void> {
     console.log('[auth] No ADMIN_* variables set; admin seeding skipped.');
   }
 
+  const hub = new InMemoryLiveEventHub();
   const simulator = new BallSimulator(repos, {
     intervalMs: config.simIntervalMs,
     oversPerInnings: config.simOversPerInnings,
+    onBall: (ball) => hub.publishBall(ball),
   });
 
   simulator.ensureDemoMatch();
+
+  const clientDistDir = path.resolve(process.cwd(), 'dist/client');
+  const app = createApp({ repos, authService, simulator, clientDistDir });
+  const server = http.createServer(app);
+  const wsServer = new LiveWebSocketServer({
+    server,
+    repos,
+    hub,
+    path: '/ws',
+  });
+
   if (config.simEnabled) {
     simulator.start();
     console.log(
@@ -39,19 +55,21 @@ async function main(): Promise<void> {
     );
   }
 
-  const clientDistDir = path.resolve(process.cwd(), 'dist/client');
-  const app = createApp({ repos, authService, simulator, clientDistDir });
-
-  const server = app.listen(config.port, () => {
-    console.log(`[server] Krikbuzz Live listening on http://localhost:${config.port} (${config.nodeEnv})`);
+  server.listen(config.port, () => {
+    console.log(
+      `[server] Krikbuzz Live listening on http://localhost:${config.port} (WS: /ws, env: ${config.nodeEnv})`
+    );
   });
 
   const shutdown = (signal: string) => {
     console.log(`[server] Received ${signal}; shutting down...`);
     simulator.stop();
-    server.close(() => {
-      db.close();
-      process.exit(0);
+    void wsServer.close().then(() => {
+      hub.close();
+      server.close(() => {
+        db.close();
+        process.exit(0);
+      });
     });
   };
 

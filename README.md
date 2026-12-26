@@ -1,18 +1,18 @@
-# Krikbuzz Live — Part 1
+# Krikbuzz Live — Part 1 & Part 2
 
-Part 1 delivers the core deployable foundation for **Krikbuzz Live**: a single Node.js service combining an Express + TypeScript backend, SQLite database with migrations and a replaceable repository layer, bcrypt + JWT authentication with server-side RBAC, a continuous cricket ball simulator for the always-live `demo` match, a validated REST API, and a responsive React + Vite + TypeScript frontend shell.
+A single deployable Node.js service combining an Express + TypeScript backend, SQLite database with migrations and a replaceable repository layer, bcrypt + JWT authentication with server-side RBAC, a continuous cricket ball simulator, a real-time WebSocket fan-out server with race-free replay, and a responsive React + Vite + TypeScript Live Match Centre.
 
-> Predictions, chat, WebSockets, and AI commentary are intentionally out of scope for Part 1 and will be added in later parts.
+> Predictions, chat, and AI commentary are intentionally out of scope until later parts.
 
 ## Architecture
 
 ```text
 src/
-  shared/types.ts                        # Shared API & domain types
+  shared/types.ts                        # Shared API, MatchSummary, BallEvent, and WS types
   server/
-    index.ts                             # Boot sequence: config -> DB -> migrations -> admin seed -> simulator -> HTTP server
+    index.ts                             # Boot: config -> DB -> migrations -> admin seed -> hub -> WS -> simulator
     config.ts                            # Environment variable parsing and validation
-    app.ts                               # Express app factory (API + static dist/client serving)
+    app.ts                               # Express app factory (REST API + static dist/client)
     db/
       index.ts                           # SQLite connection (WAL, foreign keys)
       migrations.ts                      # Idempotent ordered schema migrations
@@ -20,10 +20,13 @@ src/
         types.ts                         # Storage-agnostic repository interfaces (PostgreSQL-ready)
         index.ts                         # SQLite repository factory
         sqlite/                          # SQLite implementations (users, matches, balls)
+    ws/
+      hub.ts                             # LiveEventHub interface + InMemoryLiveEventHub (Redis-ready)
+      wsServer.ts                        # /ws upgrade handler, replay queue, heartbeat ping/pong
     services/
       authService.ts                     # bcrypt hashing, JWT sign/verify, env-only admin seeding
-      scoring.ts                         # Pure scorecard calculation, reconciliation, commentary templates
-      ballSimulator.ts                   # Continuous match simulator with forever-increasing seq
+      scoring.ts                         # Pure scorecard calculation, reconciliation, commentary
+      ballSimulator.ts                   # Continuous match simulator (persists BEFORE broadcasting)
     middleware/
       auth.ts                            # Bearer token auth & role checks
       errorHandler.ts                    # Consistent JSON error responses (400/401/403/404/409/500)
@@ -32,10 +35,14 @@ src/
       auth.ts                            # POST /api/auth/signup, POST /api/auth/login
       matches.ts                         # GET /api/matches, GET /api/matches/:id/balls, POST /api/matches/:id/simulate
   client/
-    main.tsx, App.tsx, api.ts, index.css # React shell polling REST API every 2.5s
+    main.tsx, App.tsx, api.ts, storage.ts, index.css
+    hooks/
+      useLiveMatchSocket.ts              # WS client with exponential backoff, seq dedup & localStorage
     components/
-      ScoreCard.tsx                      # Live score summary card
-      BallFeed.tsx                       # Ball-by-ball feed
+      ConnectionBadge.tsx                # Live / Connecting / Reconnecting / Offline badge
+      ScoreCard.tsx                      # Live scoreboard, crease info, admin simulate button
+      BallFeed.tsx                       # Newest-first over-grouped feed with outcome chips
+      AuthPanel.tsx                      # Login/signup forms, user role badge, logout
 ```
 
 ### Database Schema
@@ -67,7 +74,7 @@ Indexes:
 | Variable | Default | Description |
 | --- | --- | --- |
 | `NODE_ENV` | `development` | Runtime mode (`development`, `production`, `test`) |
-| `PORT` | `3000` | HTTP server port |
+| `PORT` | `3000` | HTTP & WebSocket server port |
 | `JWT_SECRET` | ephemeral in dev/test | Secret used to sign/verify JWTs (**required in production**) |
 | `JWT_EXPIRES_IN` | `24h` | JWT expiry duration |
 | `DATABASE_PATH` | `./data/krikbuzz.db` | SQLite database file path |
@@ -82,143 +89,94 @@ Indexes:
 
 | Command | Description |
 | --- | --- |
-| `npm run dev` | Run backend (`tsx watch`) and frontend (`vite`) together |
+| `npm run dev` | Run backend (`tsx watch`) and frontend (`vite` with `/api` + `/ws` proxy) |
 | `npm run typecheck` | Run TypeScript checks for server and client |
-| `npm test` | Run Vitest + Supertest test suite |
+| `npm test` | Run Vitest + Supertest + WebSocket test suite |
 | `npm run build` | Build frontend (`dist/client`) and backend (`dist/server`) |
-| `npm start` | Start production server serving both API and built frontend |
+| `npm start` | Start production server serving API, WebSocket `/ws`, and built frontend |
+
+## WebSocket Live Feed (`/ws`)
+
+### Connection URL
+```text
+ws://<host>/ws?matchId=<id>&since=<seq>
+```
+- `matchId` (required): Alphanumeric / `_` / `-`, up to 64 chars; must reference an existing match.
+- `since` (optional, default `0`): Non-negative safe integer. Only balls with `seq > since` are sent.
+
+### Message Formats
+
+**Ball delivery** (identical to REST `GET /api/matches/:id/balls` items):
+```json
+{
+  "type": "ball",
+  "seq": 12,
+  "matchId": "demo",
+  "innings": 1,
+  "over": 1,
+  "ballInOver": 6,
+  "legalBall": true,
+  "runs": 4,
+  "extraRuns": 0,
+  "extraType": null,
+  "wicket": false,
+  "batter": "Aarav Sharma",
+  "bowler": "Deepak Chahar",
+  "commentary": "1.6 Deepak Chahar to Aarav Sharma, FOUR! Cracked cleanly to the boundary.",
+  "score": {
+    "runs": 21,
+    "wickets": 1,
+    "overs": "2.0",
+    "legalBalls": 12,
+    "runRate": 10.5
+  },
+  "createdAt": "2026-12-26T14:25:00.000Z"
+}
+```
+
+**Error frame** (for invalid params, missing match, or malformed client messages):
+```json
+{ "type": "error", "code": 400, "error": "Query parameter \"since\" must be a non-negative integer." }
+```
+
+Close codes:
+- `4400`: Invalid `matchId` or `since` query parameters.
+- `4404`: Match does not exist.
+
+### Race-Free Replay Algorithm
+
+To guarantee **zero gaps and zero duplicates** during the replay-to-live transition:
+
+1. Validate `matchId` and `since`, and verify the match exists in SQLite.
+2. Create client state `{ state: "replaying", lastSentSeq: since, queue: [] }`.
+3. **Subscribe** to the `LiveEventHub` **before** querying SQLite. Any ball published while replay is in progress is appended to `client.queue`.
+4. Read stored balls via `balls.findSince(matchId, since)` (sorted ascending by `seq`) and send them in order, advancing `lastSentSeq`.
+5. Sort and flush `client.queue`, skipping any ball with `seq <= lastSentSeq` (deduplicating overlap between DB read and live broadcast).
+6. Transition `client.state = "live"`. All future balls are serialized **once** inside `InMemoryLiveEventHub.publishBall()` and fanned out directly to every subscribed client whose `ball.seq > lastSentSeq`.
+
+### Heartbeat & Scaling
+
+- Every 30 seconds the server sends a WebSocket `ping`. Clients that fail to respond with `pong` before the next tick are terminated and unsubscribed.
+- `BallSimulator` commits each ball inside a SQLite transaction **before** calling `hub.publishBall()`.
+- `LiveEventHub` (`src/server/ws/hub.ts`) decouples broadcasting from WebSocket socket management so a Redis pub/sub hub can be plugged in later for multi-instance horizontal scaling.
+
+### Client Reconnection
+
+- Stores the latest received `seq` (and a small cache of recent balls) in `localStorage`.
+- On disconnect, reconnects using exponential backoff (`1s → 2s → 4s → 8s → 15s` cap with jitter) to `/ws?matchId=demo&since=<lastSeq>`.
+- Deduplicates deliveries by `seq` and ignores older deliveries (`seq <= lastSeq`).
+- Automatically detects if the server DB was reset (`server.lastSeq < storedLastSeq`) and replays cleanly from `since=0`.
 
 ## REST API Reference
 
-### `GET /api/health`
+- `GET /api/health` → exact `{ "status": "ok" }`
+- `POST /api/auth/signup` → `{ token, user }` (always creates role `"fan"`; `409` on duplicate email)
+- `POST /api/auth/login` → `{ token, user }` (`401` on invalid credentials)
+- `GET /api/matches` → `{ matches: [...] }` (includes always-live `demo` match with `currentBatters` and `currentBowler`)
+- `GET /api/matches/:id/balls?since=<seq>` → `{ balls: [...] }` (ascending by `seq`)
+- `POST /api/matches/:id/simulate` → admin-only (`401` unauth, `403` fan, `201` ball event)
 
-Response (`200`):
-```json
-{ "status": "ok" }
-```
-
-### `POST /api/auth/signup`
-
-Always creates role `"fan"`. Any `role` supplied by the caller is ignored.
-
-Request:
-```json
-{
-  "email": "fan@example.com",
-  "password": "Password123!",
-  "name": "Cricket Fan"
-}
-```
-
-Response (`201`):
-```json
-{
-  "token": "<jwt>",
-  "user": {
-    "id": "<uuid>",
-    "email": "fan@example.com",
-    "name": "Cricket Fan",
-    "role": "fan"
-  }
-}
-```
-
-Errors: `400` validation failure, `409` duplicate email.
-
-### `POST /api/auth/login`
-
-Request:
-```json
-{
-  "email": "fan@example.com",
-  "password": "Password123!"
-}
-```
-
-Response (`200`): Same shape as signup.
-
-Errors: `400` validation failure, `401` invalid credentials.
-
-### `GET /api/matches`
-
-Returns all matches including the always-live `demo` match.
-
-Response (`200`):
-```json
-{
-  "matches": [
-    {
-      "id": "demo",
-      "title": "Mumbai Strikers vs Bengaluru Royals",
-      "teamA": "Mumbai Strikers",
-      "teamB": "Bengaluru Royals",
-      "status": "live",
-      "currentInnings": 1,
-      "battingTeam": "Mumbai Strikers",
-      "bowlingTeam": "Bengaluru Royals",
-      "lastSeq": 12,
-      "score": {
-        "runs": 18,
-        "wickets": 1,
-        "overs": "1.5",
-        "legalBalls": 11,
-        "runRate": 9.82
-      },
-      "createdAt": "2026-12-26T13:30:00.000Z",
-      "updatedAt": "2026-12-26T13:30:30.000Z"
-    }
-  ]
-}
-```
-
-### `GET /api/matches/:id/balls?since=<seq>`
-
-Returns balls with `seq > since` ordered ascending by `seq`. `since` defaults to `0` and must be a non-negative integer.
-
-Response (`200`):
-```json
-{
-  "balls": [
-    {
-      "type": "ball",
-      "seq": 1,
-      "matchId": "demo",
-      "innings": 1,
-      "over": 0,
-      "ballInOver": 1,
-      "legalBall": true,
-      "runs": 4,
-      "extraRuns": 0,
-      "extraType": null,
-      "wicket": false,
-      "batter": "Aarav Sharma",
-      "bowler": "Surya Krishnan",
-      "commentary": "0.1 Surya Krishnan to Aarav Sharma, FOUR! Cracked cleanly to the boundary.",
-      "score": {
-        "runs": 4,
-        "wickets": 0,
-        "overs": "0.1",
-        "legalBalls": 1,
-        "runRate": 24
-      },
-      "createdAt": "2026-12-26T13:30:02.500Z"
-    }
-  ]
-}
-```
-
-Errors: `400` invalid match id or `since`, `404` match not found.
-
-### `POST /api/matches/:id/simulate`
-
-Admin-only endpoint that immediately generates, persists, and returns the next ball event.
-
-- **Headers**: `Authorization: Bearer <admin-jwt>`
-- **Body**: Optional (empty or `{}`)
-- **Response (`201`)**: Single `BallEvent` object (same schema as items in `GET /api/matches/:id/balls`)
-- **Errors**: `401` unauthenticated/invalid token, `403` authenticated non-admin (`fan`), `400` invalid match id, `404` match not found
-
-Example:
+Example admin simulate call:
 ```bash
 curl -X POST http://localhost:3000/api/matches/demo/simulate \
   -H "Authorization: Bearer <admin-jwt>"
