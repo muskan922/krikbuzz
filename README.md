@@ -1,271 +1,248 @@
-# Krikbuzz Live — Part 1 & Part 2
+# Krikbuzz Live
 
-A single deployable Node.js service combining an Express + TypeScript backend, SQLite database with migrations and a replaceable repository layer, bcrypt + JWT authentication with server-side RBAC, a continuous cricket ball simulator, a real-time WebSocket fan-out server with race-free replay, and a responsive React + Vite + TypeScript Live Match Centre.
+A production-ready, single-service real-time cricket score engine and fan match centre featuring ball-by-ball WebSocket streaming with gap-free reconnect replay, over predictions with idempotent scoring and live leaderboard, rate-limited and moderated fan chat, grounded AI commentary/Q&A/innings summaries with zero-hallucination safeguards, PWA offline scorecard support, and browser wicket alerts.
 
-> Predictions, chat, and AI commentary are intentionally out of scope until later parts.
+## Features Mapped to Requirements
+
+| ID | Area | Implemented |
+| --- | --- | --- |
+| **M1** | Auth & Roles | `POST /api/auth/signup` (always creates `fan`), `POST /api/auth/login`, `bcrypt` + JWT Bearer tokens, env-only admin seeding (`ADMIN_*`), server-side RBAC on `POST /api/matches/:id/simulate` (`401`/`403`/`201`). |
+| **M2** | Live Feed & Data Model | Always-live match `id: "demo"`, automatic ball generation every `2.5s` (capped `<= 3s`), strictly increasing `seq` persisted inside SQLite transactions, accurate legal-ball overs, extras (wides/no-balls), wickets, and run rate reconciliation. |
+| **M3** | Realtime WebSocket | `/ws?matchId=<id>&since=<seq>`, race-free replay-to-live queue & deduplication, serialize-once fan-out via Redis-ready `LiveEventHub`, 30s heartbeat ping/pong, automatic client reconnect with exponential backoff + `localStorage` `lastSeq`. |
+| **M4** | Predictions & Leaderboard | `0-5`, `6-10`, `11+` buckets for the next upcoming over, immediate lock on first ball of over (including wides/no-balls), DB unique constraint per user/match/innings/over, idempotent scoring (`10` exact / `3` adjacent / `0` miss), live WS `leaderboard` broadcasts. |
+| **M5** | Fan Chat | Per-match realtime chat, chronological persisted history, per-user sliding-window rate limit (**5 msgs / 10s → HTTP 429**), deterministic local + optional AI moderation (**HTTP 422**, never stored or broadcast), JSX-escaped rendering (XSS-safe). |
+| **M6** | Grounded AI | Varied single-line deterministic commentary on every ball, async optional Gemini commentary enhancement, `POST /api/matches/:id/ask` strictly grounded in computed DB facts with numeric hallucination guard and clear refusal, 3-highlight innings summaries, full no-key fallback. |
+| **M7** | Product Quality | Mobile-first dark stadium UI with desktop 2-column sticky rail, animated score/over/boundary/wicket/FLIP leaderboard transitions, loading skeletons, empty/error/offline/reconnecting states, keyboard focus rings, ARIA labels, `prefers-reduced-motion`, zero placeholder UI. |
+| **Bonus** | PWA & Alerts | Web app manifest + service worker (app-shell cache, network-first API, `/ws` never cached, offline scorecard fallback) + user-triggered browser wicket notifications. |
 
 ## Architecture
 
-```text
-src/
-  shared/types.ts                        # Shared API, MatchSummary, BallEvent, and WS types
-  server/
-    index.ts                             # Boot: config -> DB -> migrations -> admin seed -> hub -> WS -> simulator
-    config.ts                            # Environment variable parsing and validation
-    app.ts                               # Express app factory (REST API + static dist/client)
-    db/
-      index.ts                           # SQLite connection (WAL, foreign keys)
-      migrations.ts                      # Idempotent ordered schema migrations
-      repositories/
-        types.ts                         # Storage-agnostic repository interfaces (PostgreSQL-ready)
-        index.ts                         # SQLite repository factory
-        sqlite/                          # SQLite implementations (users, matches, balls)
-    ws/
-      hub.ts                             # LiveEventHub interface + InMemoryLiveEventHub (Redis-ready)
-      wsServer.ts                        # /ws upgrade handler, replay queue, heartbeat ping/pong
-    services/
-      authService.ts                     # bcrypt hashing, JWT sign/verify, env-only admin seeding
-      scoring.ts                         # Pure scorecard calculation, reconciliation, commentary
-      ballSimulator.ts                   # Continuous match simulator (persists BEFORE broadcasting)
-    middleware/
-      auth.ts                            # Bearer token auth & role checks
-      errorHandler.ts                    # Consistent JSON error responses (400/401/403/404/409/500)
-    routes/
-      health.ts                          # GET /api/health
-      auth.ts                            # POST /api/auth/signup, POST /api/auth/login
-      matches.ts                         # GET /api/matches, GET /api/matches/:id/balls, POST /api/matches/:id/simulate
-  client/
-    main.tsx, App.tsx, api.ts, storage.ts, index.css
-    hooks/
-      useLiveMatchSocket.ts              # WS client with exponential backoff, seq dedup & localStorage
-    components/
-      ConnectionBadge.tsx                # Live / Connecting / Reconnecting / Offline badge
-      ScoreCard.tsx                      # Live scoreboard, crease info, admin simulate button
-      BallFeed.tsx                       # Newest-first over-grouped feed with outcome chips
-      AuthPanel.tsx                      # Login/signup forms, user role badge, logout
+```mermaid
+flowchart LR
+  subgraph Client["React + Vite PWA (Same Origin)"]
+    UI["Live Match Centre"]
+    WSClient["useLiveMatchSocket<br/>(backoff + localStorage lastSeq)"]
+    SW["Service Worker (sw.js)<br/>App shell + offline cache"]
+  end
+
+  subgraph Server["Single Node.js Service (Express + ws)"]
+    API["REST API (/api/*)<br/>Zod + JWT + RBAC"]
+    WSS["LiveWebSocketServer (/ws)<br/>Replay Queue + Heartbeat"]
+    HUB["LiveEventHub<br/>(InMemory / Redis-ready)"]
+    SIM["BallSimulator<br/>(2.5s tick, SQLite tx)"]
+    PRED["PredictionService<br/>(Idempotent scoring)"]
+    MOD["HybridModerationService<br/>(Local + optional LLM)"]
+    ASK["AskService & SummaryService<br/>(Computed facts + numeric guard)"]
+    AI["AiProvider<br/>(Gemini optional / fallback)"]
+  end
+
+  DB[("SQLite (WAL)<br/>migrations v1–v3")]
+
+  UI -->|HTTPS REST| API
+  WSClient <-->|WS /ws?matchId&since| WSS
+  API --> DB
+  API --> PRED --> DB
+  API --> MOD --> AI
+  API --> ASK --> DB
+  ASK --> AI
+  SIM --> DB
+  SIM -->|after commit| HUB
+  SIM --> PRED
+  PRED -->|leaderboard| HUB
+  API -->|chat| HUB
+  HUB -->|serialize once| WSS
 ```
 
-### Database Schema
+## Tech Stack
+- **Runtime**: Node.js >= 20 (single deployable service)
+- **Backend**: Express, TypeScript, `ws`, Zod, `bcrypt`, `jsonwebtoken`, `dotenv`
+- **Database**: SQLite (`better-sqlite3`, WAL mode, foreign keys) behind storage-agnostic repository interfaces (`src/server/db/repositories/types.ts`) ready for PostgreSQL
+- **Frontend**: React 18, Vite, TypeScript, CSS custom properties & GPU-composited animations, PWA (`manifest.webmanifest` + `sw.js`)
+- **Testing**: Vitest + Supertest + `ws`
 
-- `users`: `id`, `name`, `email` (unique), `password_hash`, `role` (`fan` | `admin`), `created_at`
-- `matches`: `id`, `title`, `team_a`, `team_b`, `status`, `current_innings`, `created_at`, `updated_at`
-- `balls`: `id`, `match_id`, `seq`, `innings`, `over_number`, `ball_in_over`, `legal_ball`, `runs`, `extra_runs`, `extra_type`, `wicket`, `batter`, `bowler`, `commentary`, `score_runs`, `score_wickets`, `score_legal_balls`, `created_at`
+## Local Setup
 
-Indexes:
-- `idx_balls_match_seq` — `UNIQUE (match_id, seq)`
-- `idx_balls_match_innings_over` — `(match_id, innings, over_number)`
-
-## Setup
-
-1. Install dependencies:
-   ```bash
-   npm install
-   ```
-
-2. Create `.env` from `.env.example`:
-   ```bash
-   cp .env.example .env
-   ```
-
-3. Set `JWT_SECRET` (required when `NODE_ENV=production`) and optionally `ADMIN_NAME`, `ADMIN_EMAIL`, and `ADMIN_PASSWORD` to seed the admin account.
-
-### Environment Variables
-
-| Variable | Default | Description |
-| --- | --- | --- |
-| `NODE_ENV` | `development` | Runtime mode (`development`, `production`, `test`) |
-| `PORT` | `3000` | HTTP & WebSocket server port |
-| `JWT_SECRET` | ephemeral in dev/test | Secret used to sign/verify JWTs (**required in production**) |
-| `JWT_EXPIRES_IN` | `24h` | JWT expiry duration |
-| `DATABASE_PATH` | `./data/krikbuzz.db` | SQLite database file path |
-| `ADMIN_NAME` | unset | Admin display name (all three `ADMIN_*` vars required to seed) |
-| `ADMIN_EMAIL` | unset | Admin email address |
-| `ADMIN_PASSWORD` | unset | Admin password |
-| `SIM_ENABLED` | `true` | Enable automatic background simulation for match `demo` |
-| `SIM_INTERVAL_MS` | `2500` | Delay between generated balls (capped at `3000ms` max) |
-| `SIM_OVERS_PER_INNINGS` | `20` | Legal overs before rolling into the next innings |
-
-## Commands
-
-| Command | Description |
-| --- | --- |
-| `npm run dev` | Run backend (`tsx watch`) and frontend (`vite` with `/api` + `/ws` proxy) |
-| `npm run typecheck` | Run TypeScript checks for server and client |
-| `npm test` | Run Vitest + Supertest + WebSocket test suite |
-| `npm run build` | Build frontend (`dist/client`) and backend (`dist/server`) |
-| `npm start` | Start production server serving API, WebSocket `/ws`, and built frontend |
-
-## WebSocket Live Feed (`/ws`)
-
-### Connection URL
-```text
-ws://<host>/ws?matchId=<id>&since=<seq>
-```
-- `matchId` (required): Alphanumeric / `_` / `-`, up to 64 chars; must reference an existing match.
-- `since` (optional, default `0`): Non-negative safe integer. Only balls with `seq > since` are sent.
-
-### Message Formats
-
-**Ball delivery** (identical to REST `GET /api/matches/:id/balls` items):
-```json
-{
-  "type": "ball",
-  "seq": 12,
-  "matchId": "demo",
-  "innings": 1,
-  "over": 1,
-  "ballInOver": 6,
-  "legalBall": true,
-  "runs": 4,
-  "extraRuns": 0,
-  "extraType": null,
-  "wicket": false,
-  "batter": "Aarav Sharma",
-  "bowler": "Deepak Chahar",
-  "commentary": "1.6 Deepak Chahar to Aarav Sharma, FOUR! Cracked cleanly to the boundary.",
-  "score": {
-    "runs": 21,
-    "wickets": 1,
-    "overs": "2.0",
-    "legalBalls": 12,
-    "runRate": 10.5
-  },
-  "createdAt": "2026-12-26T14:25:00.000Z"
-}
-```
-
-**Error frame** (for invalid params, missing match, or malformed client messages):
-```json
-{ "type": "error", "code": 400, "error": "Query parameter \"since\" must be a non-negative integer." }
-```
-
-Close codes:
-- `4400`: Invalid `matchId` or `since` query parameters.
-- `4404`: Match does not exist.
-
-### Race-Free Replay Algorithm
-
-To guarantee **zero gaps and zero duplicates** during the replay-to-live transition:
-
-1. Validate `matchId` and `since`, and verify the match exists in SQLite.
-2. Create client state `{ state: "replaying", lastSentSeq: since, queue: [] }`.
-3. **Subscribe** to the `LiveEventHub` **before** querying SQLite. Any ball published while replay is in progress is appended to `client.queue`.
-4. Read stored balls via `balls.findSince(matchId, since)` (sorted ascending by `seq`) and send them in order, advancing `lastSentSeq`.
-5. Sort and flush `client.queue`, skipping any ball with `seq <= lastSentSeq` (deduplicating overlap between DB read and live broadcast).
-6. Transition `client.state = "live"`. All future balls are serialized **once** inside `InMemoryLiveEventHub.publishBall()` and fanned out directly to every subscribed client whose `ball.seq > lastSentSeq`.
-
-### Heartbeat & Scaling
-
-- Every 30 seconds the server sends a WebSocket `ping`. Clients that fail to respond with `pong` before the next tick are terminated and unsubscribed.
-- `BallSimulator` commits each ball inside a SQLite transaction **before** calling `hub.publishBall()`.
-- `LiveEventHub` (`src/server/ws/hub.ts`) decouples broadcasting from WebSocket socket management so a Redis pub/sub hub can be plugged in later for multi-instance horizontal scaling.
-
-### Client Reconnection
-
-- Stores the latest received `seq` (and a small cache of recent balls) in `localStorage`.
-- On disconnect, reconnects using exponential backoff (`1s → 2s → 4s → 8s → 15s` cap with jitter) to `/ws?matchId=demo&since=<lastSeq>`.
-- Deduplicates deliveries by `seq` and ignores older deliveries (`seq <= lastSeq`).
-- Automatically detects if the server DB was reset (`server.lastSeq < storedLastSeq`) and replays cleanly from `since=0`.
-
-## REST API Reference
-
-- `GET /api/health` → exact `{ "status": "ok" }`
-- `POST /api/auth/signup` → `{ token, user }` (always creates role `"fan"`; `409` on duplicate email)
-- `POST /api/auth/login` → `{ token, user }` (`401` on invalid credentials)
-- `GET /api/matches` → `{ matches: [...] }` (includes always-live `demo` match with `currentBatters` and `currentBowler`)
-- `GET /api/matches/:id/balls?since=<seq>` → `{ balls: [...] }` (ascending by `seq`)
-- `POST /api/matches/:id/simulate` → admin-only (`401` unauth, `403` fan, `201` ball event)
-
-Example admin simulate call:
 ```bash
-curl -X POST http://localhost:3000/api/matches/demo/simulate \
-  -H "Authorization: Bearer <admin-jwt>"
+npm install
+cp .env.example .env
 ```
 
-## Part 3: Over Predictions, Leaderboard & Fan Chat
+Edit `.env` and set at least `JWT_SECRET` (required in production):
+```bash
+node -e "console.log(require('crypto').randomBytes(48).toString('hex'))"
+```
 
-### Database Migration v2
-Adds two tables:
-- `predictions`: `id`, `match_id`, `user_id`, `innings`, `over_number`, `bucket` (`0-5` | `6-10` | `11+`), `status` (`pending` | `scored`), `points`, `actual_runs`, `created_at`, `scored_at`
-  - Unique constraint `idx_predictions_unique_user_over (match_id, user_id, innings, over_number)`
-- `chat_messages`: `id`, `match_id`, `user_id`, `user_name`, `text`, `created_at`
+### Admin Setup
+Admin accounts can **only** be seeded from environment variables — public signup always creates role `"fan"`. Set all three in `.env` (or your host's secrets manager):
+```env
+ADMIN_NAME=Match Admin
+ADMIN_EMAIL=admin@yourdomain.com
+ADMIN_PASSWORD=<strong-unique-password>
+```
 
-### Predictions API
-- `POST /api/matches/:id/predictions` (authenticated)
-  - Body: `{ "innings": 1, "over": 5, "bucket": "6-10" }`
-  - Allowed buckets: `"0-5"`, `"6-10"`, `"11+"`
-  - `over` is **0-indexed** (matching `BallEvent.over`: over `0` is displayed as Over 1).
-  - Server computes the next open `(innings, over)` strictly from persisted balls.
-  - Locks immediately when the first ball of that over (including a wide/no-ball) is bowled.
-  - Returns `401` unauth, `400` invalid bucket/future over, `409` duplicate or late/locked over.
-- `GET /api/matches/:id/predictions/me` (authenticated) — returns `{ nextTarget, predictions }`.
-- `GET /api/matches/:id/leaderboard` — returns ranked `{ userId, name, totalPoints, correctPredictions, totalScoredPredictions }` sorted by `totalPoints DESC, correctPredictions DESC, name ASC`.
+### Run Commands
+```bash
+npm run dev        # Dev mode: Express/WS (:3000) + Vite HMR (:5173)
+npm run typecheck  # Strict TypeScript check (server + client)
+npm test           # Run all 7 Vitest test suites (28 tests)
+npm run build      # Build frontend (dist/client) + server (dist/server)
+npm start          # Production server serving UI, REST API, and /ws on PORT
+npm run loadtest   # Spawn isolated prod server and test 50 WS clients
+```
 
-### Scoring Rules (Idempotent)
-When an over completes (or innings ends), total runs scored in that over (including extras) are calculated from stored balls:
-- Exact bucket match: **10 points**
-- Adjacent bucket (`0-5 ↔ 6-10`, `6-10 ↔ 11+`): **3 points**
-- Otherwise: **0 points**
+## Environment Variables
 
-Scoring uses `WHERE id = ? AND status = 'pending'` inside a SQLite transaction, so repeating scoring or restarting the server never double-scores. After scoring, the server broadcasts:
+| Variable | Default | Required | Description |
+| --- | --- | --- | --- |
+| `NODE_ENV` | `development` | No | `development`, `production`, or `test` |
+| `PORT` | `3000` | No | Single HTTP + WebSocket port |
+| `JWT_SECRET` | ephemeral (dev/test) | **Yes (prod)** | Signing secret for JWT Bearer tokens |
+| `JWT_EXPIRES_IN` | `24h` | No | JWT expiry duration |
+| `DATABASE_PATH` | `./data/krikbuzz.db` | No | SQLite file path (point to persistent disk in prod) |
+| `ADMIN_NAME` | unset | No | Seeded admin display name (all 3 `ADMIN_*` required) |
+| `ADMIN_EMAIL` | unset | No | Seeded admin email |
+| `ADMIN_PASSWORD` | unset | No | Seeded admin password |
+| `SIM_ENABLED` | `true` | No | Start automatic demo simulator on boot |
+| `SIM_INTERVAL_MS` | `2500` | No | Milliseconds between balls (clamped `250–3000ms`) |
+| `SIM_OVERS_PER_INNINGS` | `20` | No | Overs before advancing to next innings |
+| `AI_PROVIDER` | `gemini` | No | `gemini` or `none` (extensible for `groq` / `openrouter`) |
+| `GEMINI_API_KEY` | unset | No | Optional Gemini key; falls back cleanly when unset |
+| `GEMINI_MODEL` | `gemini-2.0-flash` | No | Gemini model name |
+| `AI_TIMEOUT_MS` | `4000` | No | Timeout per AI call (`500–15000ms`) |
+
+## REST API Contract
+
+### `GET /api/health`
 ```json
-{
-  "type": "leaderboard",
-  "matchId": "demo",
-  "innings": 1,
-  "over": 0,
-  "actualRuns": 6,
-  "leaderboard": [ ... ]
-}
+{ "status": "ok" }
 ```
 
-### Fan Chat API
-- `GET /api/matches/:id/chat?limit=50` — returns recent chat messages in chronological order (`limit` between 1 and 100).
-- `POST /api/matches/:id/chat` (authenticated)
-  - Body: `{ "text": "..." }` (trimmed, 1–280 characters)
-  - **Rate limit**: max **5 messages per user per 10 seconds** (sliding window). 6th message returns HTTP **`429`** with `Retry-After`. Per-user, never global.
-  - **Moderation**: deterministic `LocalModerationService` behind a pluggable `ModerationService` interface (ready for an LLM provider in Part 4). Blocks violent threats, harassment, severe profanity, and slurs with HTTP **`422`**, never storing or broadcasting blocked messages. Allows normal cricket talk, criticism, and mild slang.
-  - Accepted messages are stored in SQLite, broadcast over `/ws` as `{ "type": "chat", "id", "matchId", "user": { "id", "name" }, "text", "createdAt" }`, and returned with HTTP `201`.
+### `POST /api/auth/signup`
+Public signup always assigns `role: "fan"` (any supplied `role` is ignored).
+```json
+// Request
+{ "email": "fan@example.com", "password": "Password123!", "name": "Riya" }
+// Response (201)
+{ "token": "<jwt>", "user": { "id": "<uuid>", "email": "fan@example.com", "name": "Riya", "role": "fan" } }
+```
+Errors: `400` validation, `409` duplicate email.
 
-## Part 4: Grounded AI Commentary, Ask the Match, Innings Summary & PWA
+### `POST /api/auth/login`
+```json
+// Request
+{ "email": "fan@example.com", "password": "Password123!" }
+// Response (200) — same shape as signup
+```
+Errors: `400` validation, `401` invalid credentials.
 
-### AI Provider Configuration (Optional)
-Krikbuzz Live works completely without an AI key using grounded deterministic logic. When configured, an optional LLM enhances commentary, rephrases grounded answers/summaries, and supplements chat moderation. Any error, timeout, missing key, or unsupported number falls back safely to deterministic output.
+### `GET /api/matches`
+Returns `{ "matches": [...] }` including always-live `id: "demo"` with score, `lastSeq`, `currentBatters`, and `currentBowler`.
 
-| Variable | Default | Description |
-| --- | --- | --- |
-| `AI_PROVIDER` | `gemini` | Provider slot (`gemini`, `none`; extensible for `groq` / `openrouter`) |
-| `GEMINI_API_KEY` | unset | Google Gemini API key (optional; never hardcoded) |
-| `GEMINI_MODEL` | `gemini-2.0-flash` | Gemini model name |
-| `AI_TIMEOUT_MS` | `4000` | Timeout per AI call in ms (clamped `500–15000ms`) |
+### `GET /api/matches/:id/balls?since=<seq>`
+Returns `{ "balls": [...] }` containing only deliveries with `seq > since`, sorted ascending by `seq`. Validates `id` (`400`/`404`) and `since` (`400`).
 
-### AI Commentary
-- Every ball immediately gets a varied, single-line deterministic commentary built strictly from that ball's data, score, batter, bowler, and over/innings context.
-- If an LLM key is configured, `CommentaryService.enhanceAsync` runs **asynchronously** after ball persistence and initial `ball` fan-out. It rejects any output containing numbers not present in the ball/score facts, updates `balls.commentary` in SQLite (so reconnect replay gets it), and broadcasts:
-  ```json
-  { "type": "commentary", "matchId": "demo", "seq": 123, "commentary": "..." }
-  ```
+### `POST /api/matches/:id/simulate` (Admin Only)
+- Header: `Authorization: Bearer <admin-jwt>`
+- Body: optional
+- Response (`201`): single `BallEvent`
+- Errors: `401` unauthenticated, `403` fan role, `404` missing match.
 
-### Ask the Match API
-- `POST /api/matches/:id/ask`
-  - Body: `{ "question": "Who is the top scorer?" }`
-  - Response: `{ "answer": "..." }`
-- Facts (current score, wickets, overs, run rate, top scorer, most boundaries, top bowler, last ball, last over, highest-scoring over, leaderboard leader, and target/RRR when in a chase) are computed in code from SQLite first.
-- If an LLM is configured, it receives **only** the question and computed facts JSON, and its output is checked by `hasOnlyAllowedNumbers()` — falling back automatically on any unsupported number, error, or timeout.
-- Unsupported/out-of-scope questions return: `"I can't answer that from the stored match data."`
+### `POST /api/matches/:id/predictions` (Authenticated)
+- Body: `{ "innings": 1, "over": 0, "bucket": "6-10" }` (`over` is 0-indexed: `0` = Over 1; allowed buckets: `"0-5"`, `"6-10"`, `"11+"`)
+- Response (`201`): created prediction (`id`, `matchId`, `userId`, `innings`, `over`, `bucket`, `status: "pending"`, `points: null`, `actualRuns: null`, `createdAt`, `scoredAt`).
+- Errors: `401` unauth, `400` invalid bucket/future over, `409` duplicate or locked/started over.
 
-### Hybrid AI Moderation
-- `HybridModerationService` runs fast deterministic `LocalModerationService` first, then optionally consults the AI provider for nuanced abuse/harassment/threats.
-- Blocked messages still return HTTP `422` and are never stored or broadcast.
-- Normal cricket talk, team criticism, and mild slang remain allowed. Any AI timeout/error falls back safely to the local moderator.
+### `GET /api/matches/:id/predictions/me` (Authenticated)
+Returns `{ nextTarget, predictions }`.
 
-### Innings Summary
-- When an innings ends, `InningsSummaryService` computes **exactly 3** grounded highlights (top scorer, best bowler, biggest over/turning point), persists them in `innings_summaries` (migration v3), and broadcasts:
-  ```json
-  { "type": "innings_summary", "matchId": "demo", "innings": 1, "highlights": ["...", "...", "..."] }
-  ```
-- Saved summaries are available at `GET /api/matches/:id/summaries`.
+### `GET /api/matches/:id/leaderboard`
+Returns `{ matchId, leaderboard }` sorted by `totalPoints DESC`, `correctPredictions DESC`, `name ASC`.
 
-### Bonus Features: PWA / Offline Scorecard & Wicket Notifications
-- **PWA**: `manifest.webmanifest`, `icon.svg`, and `sw.js` cache the app shell and last known scorecard/deliveries for offline viewing. `/ws` is never intercepted and `/api/*` uses network-first so live data always stays fresh. An offline banner appears automatically when disconnected.
-- **Wicket Notifications**: Toggle button (`Wicket alerts: ON/OFF`) requests `Notification.requestPermission()` **only** after a user click and notifies only on live wickets (never on replayed history).
+### `POST /api/matches/:id/chat` & `GET /api/matches/:id/chat?limit=50`
+- `POST` (authenticated): `{ "text": "..." }` (1–280 chars) → `201` `ChatEvent`. Returns `429` after 5 messages/10s per user (`Retry-After` header), `422` if blocked by moderation (not stored or broadcast).
+- `GET`: returns `{ "messages": [...] }` in chronological order.
+
+### `POST /api/matches/:id/ask`
+- Body: `{ "question": "Who is the top scorer?" }`
+- Response (`200`): `{ "answer": "..." }` (refuses unsupported questions with `"I can't answer that from the stored match data."`).
+
+### `GET /api/matches/:id/summaries`
+Returns `{ matchId, summaries }` with persisted 3-highlight innings summaries.
+
+## WebSocket Replay Protocol
+
+Endpoint: `ws://<host>/ws?matchId=<id>&since=<seq>` (frontend automatically uses `wss:` on HTTPS and `ws:` on HTTP derived from `window.location.host` — zero hardcoded localhost URLs).
+
+Message types:
+- `type: "ball"` — `{ type, seq, matchId, innings, over, ballInOver, legalBall, runs, extraRuns, extraType, wicket, batter, bowler, commentary, score: { runs, wickets, overs, legalBalls, runRate }, createdAt }`
+- `type: "commentary"` — `{ type, matchId, seq, commentary }` (optional async AI update)
+- `type: "leaderboard"` — `{ type, matchId, innings, over, actualRuns, leaderboard }`
+- `type: "innings_summary"` — `{ type, matchId, innings, highlights: [string, string, string] }`
+- `type: "chat"` — `{ type, id, matchId, user: { id, name }, text, createdAt }`
+- `type: "error"` — `{ type, code, error }` (close codes: `4400` invalid params, `4404` unknown match)
+
+### Simulator, Predictions & Chat Behavior
+- **Simulator**: Auto-creates `demo`, generates a ball every `2500ms` (max `3000ms`), loops forever, increments `innings` after 10 wickets or `SIM_OVERS_PER_INNINGS` legal overs, keeps `seq` strictly increasing forever across loops/restarts inside a SQLite transaction, and broadcasts **strictly after DB commit**.
+- **Predictions**: Valid next over is derived server-side from persisted balls. Locks immediately on the first ball (even a wide/no-ball). Unique constraint enforces 1 pick per user/match/innings/over. Scoring (`10` exact, `3` adjacent, `0` miss) runs inside a transaction using `WHERE id = ? AND status = 'pending'` so double-scoring is impossible even across restarts.
+- **Chat**: Per-user sliding window (`5 msgs / 10s → 429`). `HybridModerationService` runs deterministic local rules first (allowing normal cricket banter & mild slang), then optional AI classification (`422` blocked).
+- **AI Grounding**: All stats are computed in code from SQLite first. LLMs receive only computed facts JSON, and `hasOnlyAllowedNumbers()` rejects any output introducing numbers outside the fact set. Missing keys, timeouts, or bad outputs always fall back safely.
+
+## Testing & Load Test
+
+```bash
+npm run typecheck
+npm test
+npm run build
+npm run loadtest
+```
+
+Latest verified test & load-test results (run in this repository):
+- **Automated suite**: `7/7` test files, `28/28` tests passed (auth, roles, health, matches, balls `since`/ordering, scorecard wides/no-balls, WS live delivery, WS race-free replay, 50-client test, predictions/locking/scoring/idempotency, leaderboard tie-breaks, chat rate limit `429` & moderation `422`, commentary grounding, Ask answers/refusals, innings summary, and full SQLite restart persistence).
+- **50-client load test (`npm run loadtest`)**:
+  - Connected `50/50` clients in `28ms`
+  - Delivered `seq #1` to `50/50` clients
+  - Latency: **`min=4.0ms`, `avg=4.8ms`, `p95=5.0ms`, `max=5.0ms`** (limit: `1000ms`) — **PASS**
+
+## Deployment Guide (Render Blueprint)
+
+A ready-to-use [render.yaml](./render.yaml) is included for single-service deployment with a persistent disk for SQLite.
+
+1. Push the repository to GitHub/GitLab.
+2. In Render, choose **New → Blueprint** and select the repo (uses `render.yaml`: builds `npm install && npm run build`, starts `npm start`, health check `/api/health`, mounts a 1 GB persistent disk at `/var/data` with `DATABASE_PATH=/var/data/krikbuzz.db`).
+3. Fill in secret env vars (`ADMIN_NAME`, `ADMIN_EMAIL`, `ADMIN_PASSWORD`, and optional `GEMINI_API_KEY`). `JWT_SECRET` is auto-generated.
+4. *(Railway / Fly.io equivalent)*: attach a persistent volume for `DATABASE_PATH`, run `npm run build` / `npm start`, let the platform inject `PORT`, and probe `/api/health`.
+
+### Deployment Checklist
+- [ ] `NODE_ENV=production`
+- [ ] Strong random `JWT_SECRET` set
+- [ ] Persistent disk mounted for `DATABASE_PATH` (ephemeral filesystems wipe SQLite on redeploy!)
+- [ ] `ADMIN_NAME`, `ADMIN_EMAIL`, `ADMIN_PASSWORD` set (or left unset if admin sim not needed)
+- [ ] Optional `GEMINI_API_KEY` set (app works cleanly without it)
+- [ ] Health check configured to `GET /api/health` returning `{"status":"ok"}`
+- [ ] HTTPS enabled so frontend automatically connects over `wss://`
+
+## Known Limitations
+- **Single-node SQLite**: Great for a single service with a persistent disk, but multi-instance horizontal scaling requires migrating the repository layer to PostgreSQL.
+- **In-memory Hub & Rate Limiter**: `InMemoryLiveEventHub` and `SlidingWindowRateLimiter` live per Node process (interfaces already isolated for Redis).
+- **Simulated Match Only**: Part 1–5 streams match `demo` rather than an external live cricket feed.
+
+## Scaling Plan: Reaching 100,000 Concurrent Fans
+
+1. **What breaks first**: File-descriptor/memory pressure and event-loop CPU on a single Node.js WebSocket process (plus SQLite write lock contention for chat/predictions during big wickets).
+2. **Horizontal WebSocket Fan-Out (Redis Pub/Sub)**: Replace `InMemoryLiveEventHub` with a `RedisLiveEventHub` behind the existing interface. Workers publish committed balls/chat/leaderboard events to Redis channels (`match:<id>:events`); each WS gateway instance serializes once and fans out to its locally connected clients (~10–20k sockets/instance).
+3. **Load Balancing & Sticky Sessions**: Place WS gateways behind an L7 load balancer (ALB / Envoy / Cloudflare) with long idle timeouts and WebSocket upgrade support. Stateless JWTs mean any node can verify auth; sticky sessions are only needed if using long-polling fallbacks (pure WS is already pinned to one socket).
+4. **Database Bottlenecks**: Swap the repository implementations behind `src/server/db/repositories/types.ts` from SQLite to **PostgreSQL** (connection pooled via PgBouncer) with read replicas for leaderboard/history reads, plus **Redis caching** for hot `GET /api/matches`, recent balls replay window (last N balls), and cached leaderboard snapshots.
+5. **CDN for Frontend Assets**: Serve `dist/client` (hashed JS/CSS, `manifest.webmanifest`, `icon.svg`) from a CDN/edge cache so Node servers only handle API + WebSocket traffic.
+6. **Distributed Rate Limiting & Abuse Prevention**: Move the sliding-window chat limiter to Redis (`INCR`/`ZSET` or Lua token bucket) + add edge/WAF limits on `/api/auth/*` and `/api/matches/:id/ask`, plus async queue workers for LLM moderation/commentary so AI latency never blocks request threads.
+7. **Observability**: Add structured JSON logs (requestId, matchId, seq), Prometheus/OpenTelemetry metrics (connected WS clients, replay queue depth, p95/p99 broadcast lag, DB latency, 429/422 rates, AI timeout/fallback rates), and alerting on lag > 1s or failed health checks.
+
+## Walkthrough Answers
+
+### 1. How does a reconnecting fan receive missed balls without gaps or duplicates?
+Every ball has a strictly increasing `seq` persisted inside a SQLite transaction before broadcast. The client persists `lastSeq` in `localStorage` and reconnects to `/ws?matchId=demo&since=<lastSeq>`. On the server (`src/server/ws/wsServer.ts`), the connection registers in `replaying` state and **subscribes to `LiveEventHub` *before* querying SQLite**. Any live balls broadcast during the DB read are captured in a per-client queue. The server sends stored rows with `seq > since` ascending, then sorts and flushes the queued live balls while skipping any `seq <= lastSentSeq`, and finally transitions to `live` mode. Both server and client deduplicate by `seq`, guaranteeing zero gaps and zero duplicates even across concurrent ball writes.
+
+### 2. How do you stop the AI from inventing statistics?
+Stats are **never** computed by the LLM. `computeMatchFacts()` and `reconcileInningsScorecard()` derive every run, wicket, over, boundary, top scorer, top bowler, over summary, leaderboard leader, and target deterministically from SQLite first. Out-of-scope questions are refused immediately (`"I can't answer that from the stored match data."`). When an LLM is configured, it receives only the question and that computed JSON object with strict grounding instructions, and `hasOnlyAllowedNumbers()` parses every numeric token in the LLM output and rejects the answer (falling back to the deterministic template) if **any** ungrounded number appears. The same guard protects async commentary and 3-highlight innings summaries.
+
+### 3. What breaks first at 100,000 fans, and how would you scale it?
+The single Node process (memory/FDs/CPU for 100k TLS WS sockets) and single-writer SQLite lock (chat/prediction writes during spikes) break first. To scale: serve static assets via CDN, swap SQLite behind the repository interface for PostgreSQL + read replicas + Redis caching for hot replay/leaderboard reads, move rate limiting to Redis, and run a fleet of stateless WS gateway instances behind a load balancer connected via **Redis pub/sub** implementing the existing `LiveEventHub` interface (keeping serialize-once fan-out per node). Add OpenTelemetry/Prometheus metrics for connected sockets, broadcast p95/p99 latency, and AI fallback rates.

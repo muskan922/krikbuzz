@@ -2,8 +2,11 @@
   "name": "krikbuzz-live",
   "version": "1.0.0",
   "private": true,
-  "description": "Krikbuzz Live - real-time cricket score engine (Part 1: foundation, auth, SQLite, simulator, REST API, frontend shell)",
+  "description": "Krikbuzz Live - real-time cricket scoreboard, over predictions, fan chat, moderation, and grounded AI Q&A",
   "type": "module",
+  "engines": {
+    "node": ">=20"
+  },
   "scripts": {
     "dev": "concurrently -k -n server,client -c cyan,green \"npm run dev:server\" \"npm run dev:client\"",
     "dev:server": "tsx watch src/server/index.ts",
@@ -14,7 +17,8 @@
     "start": "node dist/server/server/index.js",
     "typecheck": "tsc -p tsconfig.server.json --noEmit && tsc -p tsconfig.client.json --noEmit",
     "test": "vitest run",
-    "test:watch": "vitest"
+    "test:watch": "vitest",
+    "loadtest": "node scripts/loadtest.mjs --spawn --clients=50"
   },
   "dependencies": {
     "bcrypt": "^5.1.1",
