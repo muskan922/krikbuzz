@@ -18,6 +18,7 @@ import {
   getLeaderboard,
   getMatches,
   getMyPredictions,
+  HttpError,
   simulateNextBall,
 } from './api.js';
 import { AskMatchPanel } from './components/AskMatchPanel.js';
@@ -79,6 +80,7 @@ export function App() {
   );
 
   const [auth, setAuth] = useState<AuthResponse | null>(() => loadStoredAuth());
+  const [sessionNotice, setSessionNotice] = useState<string | null>(null);
   const [simulating, setSimulating] = useState(false);
   const [simError, setSimError] = useState<string | null>(null);
 
@@ -149,15 +151,26 @@ export function App() {
     }
   }, []);
 
+  const handleUnauthorized = useCallback(() => {
+    clearStoredAuth();
+    setAuth(null);
+    setMyPredictions([]);
+    setSimError(null);
+    setSessionNotice('Your session expired (server restarted or token invalid). Please log in again.');
+  }, []);
+
   const loadUserPredictions = useCallback(async (matchId: string, token: string, signal?: AbortSignal) => {
     try {
       const data = await getMyPredictions(matchId, token, signal);
       setNextTarget(data.nextTarget);
       setMyPredictions(data.predictions);
-    } catch {
-      // Non-fatal; predictions refresh again on next ball/auth action.
+    } catch (err) {
+      if (signal?.aborted) return;
+      if (err instanceof HttpError && err.status === 401) {
+        handleUnauthorized();
+      }
     }
-  }, []);
+  }, [handleUnauthorized]);
 
   const loadPublicSidePanels = useCallback(async (matchId: string, signal?: AbortSignal) => {
     try {
@@ -387,6 +400,7 @@ export function App() {
     saveStoredAuth(nextAuth);
     setAuth(nextAuth);
     setSimError(null);
+    setSessionNotice(null);
   }, []);
 
   const handleLogout = useCallback(() => {
@@ -394,6 +408,7 @@ export function App() {
     setAuth(null);
     setMyPredictions([]);
     setSimError(null);
+    setSessionNotice(null);
   }, []);
 
   const handlePredictionSubmitted = useCallback((prediction: PredictionDto) => {
@@ -407,7 +422,11 @@ export function App() {
     try {
       await simulateNextBall(match.id, auth.token);
     } catch (err) {
-      setSimError(err instanceof Error ? err.message : 'Could not simulate next ball.');
+      if (err instanceof HttpError && err.status === 401) {
+        handleUnauthorized();
+      } else {
+        setSimError(err instanceof Error ? err.message : 'Could not simulate next ball.');
+      }
     } finally {
       setSimulating(false);
     }
@@ -460,6 +479,12 @@ export function App() {
       </header>
 
       <EventBanner event={eventBanner} />
+
+      {sessionNotice && (
+        <div className="info-banner" role="alert">
+          <span>{sessionNotice}</span>
+        </div>
+      )}
 
       {notifyStatus && (
         <div className="info-banner" role="status">
@@ -539,6 +564,7 @@ export function App() {
                 nextTarget={nextTarget}
                 predictions={myPredictions}
                 onPredictionSubmitted={handlePredictionSubmitted}
+                onUnauthorized={handleUnauthorized}
               />
             </div>
 
@@ -596,6 +622,7 @@ export function App() {
                     auth={auth}
                     messages={chatMessages}
                     onMessageSent={appendChatMessage}
+                    onUnauthorized={handleUnauthorized}
                   />
                 </div>
               )}
@@ -644,6 +671,7 @@ export function App() {
               nextTarget={nextTarget}
               predictions={myPredictions}
               onPredictionSubmitted={handlePredictionSubmitted}
+              onUnauthorized={handleUnauthorized}
             />
 
             <LeaderboardPanel entries={leaderboard} currentUserId={auth?.user.id ?? null} />
@@ -653,6 +681,7 @@ export function App() {
               auth={auth}
               messages={chatMessages}
               onMessageSent={appendChatMessage}
+              onUnauthorized={handleUnauthorized}
             />
 
             <AskMatchPanel matchId={match.id} />

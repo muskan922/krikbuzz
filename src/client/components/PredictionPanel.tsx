@@ -7,7 +7,7 @@ import {
   type PredictionDto,
   type PredictionTarget,
 } from '../../shared/types.js';
-import { submitPrediction } from '../api.js';
+import { HttpError, submitPrediction } from '../api.js';
 import { CheckIcon, LockIcon, TargetIcon } from './Icons.js';
 
 interface PredictionPanelProps {
@@ -17,6 +17,7 @@ interface PredictionPanelProps {
   nextTarget: PredictionTarget | null;
   predictions: PredictionDto[];
   onPredictionSubmitted: (prediction: PredictionDto) => void;
+  onUnauthorized?: () => void;
 }
 
 export function PredictionPanel({
@@ -26,6 +27,7 @@ export function PredictionPanel({
   nextTarget,
   predictions,
   onPredictionSubmitted,
+  onUnauthorized,
 }: PredictionPanelProps) {
   const [submitting, setSubmitting] = useState(false);
   const [selectedBucket, setSelectedBucket] = useState<PredictionBucket | null>(null);
@@ -90,7 +92,12 @@ export function PredictionPanel({
     } catch (err) {
       setSelectedBucket(null);
       setErrorTick((t) => t + 1);
-      setError(err instanceof Error ? err.message : 'Could not submit prediction.');
+      if (err instanceof HttpError && err.status === 401) {
+        onUnauthorized?.();
+        setError('Your session expired. Please log in again.');
+      } else {
+        setError(err instanceof Error ? err.message : 'Could not submit prediction.');
+      }
     } finally {
       setSubmitting(false);
     }

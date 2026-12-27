@@ -34,9 +34,10 @@ interface ChatPanelProps {
   auth: AuthResponse | null;
   messages: ChatMessageDto[];
   onMessageSent: (message: ChatMessageDto) => void;
+  onUnauthorized?: () => void;
 }
 
-export function ChatPanel({ matchId, auth, messages, onMessageSent }: ChatPanelProps) {
+export function ChatPanel({ matchId, auth, messages, onMessageSent, onUnauthorized }: ChatPanelProps) {
   const [text, setText] = useState('');
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -96,7 +97,10 @@ export function ChatPanel({ matchId, auth, messages, onMessageSent }: ChatPanelP
     } catch (err) {
       setErrorTick((t) => t + 1);
       if (err instanceof HttpError) {
-        if (err.status === 429) {
+        if (err.status === 401) {
+          onUnauthorized?.();
+          setError('Your session expired. Please log in again.');
+        } else if (err.status === 429) {
           setError(err.message);
         } else if (err.status === 422) {
           setError(err.reason ? `Moderated: ${err.reason}` : err.message);

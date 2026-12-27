@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import fs from 'node:fs';
 import path from 'node:path';
 import dotenv from 'dotenv';
 
@@ -55,22 +56,44 @@ function parseAiProvider(value: string | undefined): AiProviderKind {
   return 'gemini';
 }
 
+function getOrCreateDevJwtSecret(databasePath: string): string {
+  const secretFile = path.join(path.dirname(databasePath), '.dev-jwt-secret');
+  try {
+    const existing = fs.readFileSync(secretFile, 'utf8').trim();
+    if (existing.length >= 32) return existing;
+  } catch {
+    // Generate a new persisted dev secret below.
+  }
+
+  const generated = crypto.randomBytes(48).toString('hex');
+  try {
+    fs.mkdirSync(path.dirname(secretFile), { recursive: true });
+    fs.writeFileSync(secretFile, generated, { mode: 0o600 });
+  } catch {
+    // Fall back to in-memory generated secret if directory is read-only.
+  }
+  return generated;
+}
+
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
   const nodeEnv = env.NODE_ENV?.trim() || 'development';
   const port = parsePositiveInt(env.PORT, 3000);
+  const databasePath = env.DATABASE_PATH?.trim()
+    ? path.resolve(env.DATABASE_PATH.trim())
+    : path.resolve('data/krikbuzz.db');
 
   let jwtSecret = env.JWT_SECRET?.trim() || '';
   if (!jwtSecret) {
     if (nodeEnv === 'production') {
       throw new Error('JWT_SECRET environment variable is required in production.');
     }
-    jwtSecret = crypto.randomBytes(32).toString('hex');
+    jwtSecret =
+      nodeEnv === 'test'
+        ? crypto.randomBytes(32).toString('hex')
+        : getOrCreateDevJwtSecret(databasePath);
   }
 
   const jwtExpiresIn = env.JWT_EXPIRES_IN?.trim() || '24h';
-  const databasePath = env.DATABASE_PATH?.trim()
-    ? path.resolve(env.DATABASE_PATH.trim())
-    : path.resolve('data/krikbuzz.db');
 
   const adminName = env.ADMIN_NAME?.trim() || '';
   const adminEmail = env.ADMIN_EMAIL?.trim() || '';
