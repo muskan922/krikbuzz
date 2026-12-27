@@ -1,7 +1,7 @@
 import type { LeaderboardEntry, ScoreSummary } from '../../shared/types.js';
 import type { BallRecord, Repositories } from '../db/repositories/types.js';
 import { getTeamNamesForInnings } from './ballSimulator.js';
-import { formatOvers, reconcileInningsScorecard } from './scoring.js';
+import { formatOvers, reconcileInningsScorecard, type BatterStats, type BowlerStats } from './scoring.js';
 
 export interface TopScorerFact {
   name: string;
@@ -42,6 +42,15 @@ export interface TargetFact {
   requiredRunRate: number | null;
 }
 
+export interface WicketFact {
+  seq: number;
+  innings: number;
+  overLabel: string;
+  batter: string;
+  bowler: string;
+  commentary: string;
+}
+
 export interface MatchFacts {
   matchId: string;
   title: string;
@@ -51,9 +60,19 @@ export interface MatchFacts {
   bowlingTeam: string;
   score: ScoreSummary;
   extras: number;
+  wides: number;
+  noBalls: number;
+  totalFours: number;
+  totalSixes: number;
   topScorer: TopScorerFact | null;
   mostBoundaries: MostBoundariesFact | null;
   topBowler: TopBowlerFact | null;
+  currentBatter: string | null;
+  currentBowler: string | null;
+  batters: BatterStats[];
+  bowlers: Array<BowlerStats & { overs: string }>;
+  lastWicket: WicketFact | null;
+  recentWickets: WicketFact[];
   lastBall: {
     seq: number;
     innings: number;
@@ -119,9 +138,19 @@ export function computeMatchFacts(
       bowlingTeam,
       score: { runs: 0, wickets: 0, overs: '0.0', legalBalls: 0, runRate: 0 },
       extras: 0,
+      wides: 0,
+      noBalls: 0,
+      totalFours: 0,
+      totalSixes: 0,
       topScorer: null,
       mostBoundaries: null,
       topBowler: null,
+      currentBatter: null,
+      currentBowler: null,
+      batters: [],
+      bowlers: [],
+      lastWicket: null,
+      recentWickets: [],
       lastBall: null,
       lastOver: null,
       highestOver: null,
@@ -133,8 +162,12 @@ export function computeMatchFacts(
   const inningsBalls = repos.balls.findByInnings(matchId, activeInnings);
   const scorecard = reconcileInningsScorecard(inningsBalls);
 
-  const batters = Object.values(scorecard.batters);
-  batters.sort((a, b) => b.runs - a.runs || a.ballsFaced - b.ballsFaced || a.name.localeCompare(b.name));
+  const batters = Object.values(scorecard.batters).sort(
+    (a, b) => b.runs - a.runs || a.ballsFaced - b.ballsFaced || a.name.localeCompare(b.name)
+  );
+  const totalFours = batters.reduce((sum, b) => sum + b.fours, 0);
+  const totalSixes = batters.reduce((sum, b) => sum + b.sixes, 0);
+
   const bestBatter = batters[0] ?? null;
   const topScorer: TopScorerFact | null = bestBatter
     ? {
@@ -157,14 +190,15 @@ export function computeMatchFacts(
     .sort((a, b) => b.totalBoundaries - a.totalBoundaries || b.sixes - a.sixes || a.name.localeCompare(b.name));
   const mostBoundaries = boundaryBatters[0] ?? null;
 
-  const bowlers = Object.values(scorecard.bowlers);
-  bowlers.sort(
-    (a, b) =>
-      b.wickets - a.wickets ||
-      a.runsConceded - b.runsConceded ||
-      b.legalBalls - a.legalBalls ||
-      a.name.localeCompare(b.name)
-  );
+  const bowlers = Object.values(scorecard.bowlers)
+    .sort(
+      (a, b) =>
+        b.wickets - a.wickets ||
+        a.runsConceded - b.runsConceded ||
+        b.legalBalls - a.legalBalls ||
+        a.name.localeCompare(b.name)
+    )
+    .map((b) => ({ ...b, overs: formatOvers(b.legalBalls) }));
   const bestBowler = bowlers[0] ?? null;
   const topBowler: TopBowlerFact | null = bestBowler
     ? {
@@ -172,9 +206,22 @@ export function computeMatchFacts(
         wickets: bestBowler.wickets,
         runsConceded: bestBowler.runsConceded,
         legalBalls: bestBowler.legalBalls,
-        overs: formatOvers(bestBowler.legalBalls),
+        overs: bestBowler.overs,
       }
     : null;
+
+  const wicketFacts: WicketFact[] = inningsBalls
+    .filter((ball) => ball.wicket)
+    .map((ball) => ({
+      seq: ball.seq,
+      innings: ball.innings,
+      overLabel: `${ball.overNumber}.${ball.ballInOver}`,
+      batter: ball.batter,
+      bowler: ball.bowler,
+      commentary: ball.commentary,
+    }));
+  const lastWicket = wicketFacts.length > 0 ? wicketFacts[wicketFacts.length - 1] : null;
+  const recentWickets = wicketFacts.slice(-3);
 
   const overs = computeInningsOverFacts(inningsBalls, activeInnings);
   const lastOver = overs.length > 0 ? overs[overs.length - 1] : null;
@@ -183,7 +230,7 @@ export function computeMatchFacts(
       ? [...overs].sort((a, b) => b.runs - a.runs || b.wickets - a.wickets || a.over - b.over)[0]
       : null;
 
-  // Target exists in an even innings immediately following a completed odd innings.
+  // Target exists in an even innings following an odd innings with stored balls.
   let target: TargetFact | null = null;
   if (activeInnings % 2 === 0) {
     const prevBalls = repos.balls.findByInnings(matchId, activeInnings - 1);
@@ -211,9 +258,19 @@ export function computeMatchFacts(
     bowlingTeam,
     score: scorecard.score,
     extras: scorecard.extras,
+    wides: scorecard.wides,
+    noBalls: scorecard.noBalls,
+    totalFours,
+    totalSixes,
     topScorer,
     mostBoundaries,
     topBowler,
+    currentBatter: latest.batter,
+    currentBowler: latest.bowler,
+    batters,
+    bowlers,
+    lastWicket,
+    recentWickets,
     lastBall: {
       seq: latest.seq,
       innings: latest.innings,

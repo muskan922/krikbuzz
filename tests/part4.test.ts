@@ -178,6 +178,26 @@ describe('Part 4: AI Commentary, Ask the Match, Hybrid Moderation & Innings Summ
     expect(topBowlerRes.body.answer).toContain('Surya Krishnan');
     expect(topBowlerRes.body.answer).toContain('1 wicket');
 
+    // Natural player-specific, boundary, crease, and Hinglish questions work from stored data
+    const playerRes = await request(app)
+      .post(`/api/matches/${DEMO_MATCH_ID}/ask`)
+      .send({ question: 'How many runs did Aarav Sharma score?' });
+    expect(playerRes.status).toBe(200);
+    expect(playerRes.body.answer).toContain('Aarav Sharma');
+    expect(playerRes.body.answer).toContain('5 runs');
+
+    const hinglishRes = await request(app)
+      .post(`/api/matches/${DEMO_MATCH_ID}/ask`)
+      .send({ question: 'score kya hai' });
+    expect(hinglishRes.status).toBe(200);
+    expect(hinglishRes.body.answer).toContain('5/1');
+
+    const boundaryRes = await request(app)
+      .post(`/api/matches/${DEMO_MATCH_ID}/ask`)
+      .send({ question: 'How many fours were hit?' });
+    expect(boundaryRes.status).toBe(200);
+    expect(boundaryRes.body.answer).toContain('1 four');
+
     // 6. Refuses unsupported questions & target when no target exists in innings 1
     const unsupportedRes = await request(app)
       .post(`/api/matches/${DEMO_MATCH_ID}/ask`)

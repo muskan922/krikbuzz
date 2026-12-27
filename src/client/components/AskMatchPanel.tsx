@@ -21,6 +21,7 @@ export function AskMatchPanel({ matchId }: AskMatchPanelProps) {
   const [answer, setAnswer] = useState<string | null>(null);
   const [askedQuestion, setAskedQuestion] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [answerTick, setAnswerTick] = useState(0);
 
   const submitQuestion = async (raw: string) => {
     const trimmed = raw.trim();
@@ -32,6 +33,7 @@ export function AskMatchPanel({ matchId }: AskMatchPanelProps) {
     try {
       const result = await askMatch(matchId, trimmed);
       setAnswer(result.answer);
+      setAnswerTick((t) => t + 1);
     } catch (err) {
       setAnswer(null);
       setError(err instanceof Error ? err.message : 'Unable to answer right now.');
@@ -120,7 +122,7 @@ export function AskMatchPanel({ matchId }: AskMatchPanelProps) {
 
       {!loading && !error && answer && (
         <div
-          key={askedQuestion ?? answer}
+          key={answerTick}
           className={`ask-answer card-pop-in ${isRefusal ? 'ask-refusal' : ''}`}
           role="status"
           aria-live="polite"
