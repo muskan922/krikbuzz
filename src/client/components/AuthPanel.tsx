@@ -44,13 +44,41 @@ export function AuthPanel({ auth, onAuthenticated, onLogout }: AuthPanelProps) {
   const handleSubmit = async (event: FormEvent) => {
     event.preventDefault();
     setError(null);
+
+    const trimmedName = name.trim();
+    const trimmedEmail = email.trim();
+
+    if (mode === 'signup' && !trimmedName) {
+      setErrorTick((t) => t + 1);
+      setError('Please enter your name.');
+      return;
+    }
+
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmedEmail)) {
+      setErrorTick((t) => t + 1);
+      setError('Please enter a valid email address (e.g. you@example.com).');
+      return;
+    }
+
+    if (mode === 'signup' && password.length < 6) {
+      setErrorTick((t) => t + 1);
+      setError('Password must be at least 6 characters.');
+      return;
+    }
+
+    if (mode === 'login' && password.length === 0) {
+      setErrorTick((t) => t + 1);
+      setError('Please enter your password.');
+      return;
+    }
+
     setSubmitting(true);
 
     try {
       const response =
         mode === 'signup'
-          ? await signup({ name: name.trim(), email: email.trim(), password })
-          : await login({ email: email.trim(), password });
+          ? await signup({ name: trimmedName, email: trimmedEmail, password })
+          : await login({ email: trimmedEmail, password });
 
       onAuthenticated(response);
       setPassword('');
@@ -96,7 +124,7 @@ export function AuthPanel({ auth, onAuthenticated, onLogout }: AuthPanelProps) {
         </button>
       </div>
 
-      <form className="auth-form" onSubmit={(e) => void handleSubmit(e)}>
+      <form className="auth-form" noValidate onSubmit={(e) => void handleSubmit(e)}>
         {mode === 'signup' && (
           <div className="field">
             <label htmlFor="auth-name">Name</label>

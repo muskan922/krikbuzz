@@ -37,8 +37,18 @@ async function fetchJson<T>(url: string, init?: RequestInit): Promise<T> {
     let message = `Request failed (${response.status})`;
     let reason: string | undefined;
     try {
-      const payload = (await response.json()) as { error?: string; reason?: string };
-      if (payload?.error) message = payload.error;
+      const payload = (await response.json()) as {
+        error?: string;
+        reason?: string;
+        details?: Array<{ path?: string; message?: string }>;
+      };
+      if (Array.isArray(payload?.details) && payload.details.length > 0) {
+        message = payload.details
+          .map((d) => (d.path ? `${d.path}: ${d.message ?? 'Invalid value'}` : d.message ?? 'Invalid value'))
+          .join(' · ');
+      } else if (payload?.error) {
+        message = payload.error;
+      }
       if (payload?.reason) reason = payload.reason;
     } catch {
       // Keep default status message.

@@ -37,12 +37,22 @@ export function errorHandler(err: unknown, _req: Request, res: Response, _next: 
   }
 
   if (err instanceof ZodError) {
+    const details = err.issues.map((issue) => ({
+      path: issue.path.join('.'),
+      message: issue.message,
+    }));
+    const firstMessage = details[0]?.message;
+    const summary =
+      details.length === 1 && firstMessage
+        ? details[0].path
+          ? `${details[0].path}: ${firstMessage}`
+          : firstMessage
+        : details.length > 1
+          ? details.map((d) => (d.path ? `${d.path}: ${d.message}` : d.message)).join(' · ')
+          : 'Validation failed.';
     res.status(400).json({
-      error: 'Validation failed.',
-      details: err.issues.map((issue) => ({
-        path: issue.path.join('.'),
-        message: issue.message,
-      })),
+      error: summary,
+      details,
     });
     return;
   }
